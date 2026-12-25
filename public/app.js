@@ -1,9 +1,12 @@
 const state = {
   user: null,
   catalog: [],
+  rooms: [],
   publicRooms: [],
   ads: { match: [], film: [] },
   filter: 'all',
+  livesFilter: 'all',
+  pendingPrivateRoomId: null,
   activeRoom: null,
   ws: null,
   speaking: false,
@@ -78,7 +81,8 @@ async function loadBootstrap() {
   const res = await fetch('/api/bootstrap');
   const data = await res.json();
   state.catalog = data.catalog;
-  state.publicRooms = data.publicRooms;
+  state.rooms = Array.isArray(data.rooms) ? data.rooms : (data.publicRooms || []);
+  state.publicRooms = data.publicRooms || [];
   state.ads = data.ads;
   renderCatalog();
   renderPublicRooms();
@@ -128,25 +132,35 @@ function renderCatalog() {
 function renderPublicRooms() {
   const grid = $('public-rooms-grid');
   grid.innerHTML = '';
-  if (!state.publicRooms.length) {
-    grid.innerHTML = '<p class="hint">Aucune room publique active pour le moment. Créez la première !</p>';
+  const list = state.rooms.filter((r) => {
+    if (state.livesFilter === 'public') return r.visibility !== 'private';
+    if (state.livesFilter === 'private') return r.visibility === 'private';
+    return true;
+  });
+  if (!list.length) {
+    grid.innerHTML = '<p class="hint">Aucun Live actif dans cette catégorie pour le moment. Créez le premier !</p>';
     return;
   }
-  for (const room of state.publicRooms) {
+  for (const room of list) {
+    const isPriv = room.visibility === 'private';
     const card = document.createElement('article');
     card.className = 'card';
     card.innerHTML = `
       <div>
         <div class="card-meta">
-          <span class="badge">Publique</span>
+          <span class="badge">${isPriv ? '🔒 Privé (Code requis)' : '🌐 Public (Libre)'}</span>
           <span class="badge badge-platform">${room.adminPlatform}</span>
+          ${room.screenSharing ? '<span class="badge">📺 Écran en direct</span>' : ''}
         </div>
-        <h3>${room.name}</h3>
-        <p>Admin : ${room.adminName} • ${room.participantsCount} spectateurs • ${formatTime(room.playback.currentTime)} / ${formatTime(room.playback.duration)}</p>
+        <h3>${escapeHtml(room.name)}</h3>
+        <p>Admin : ${escapeHtml(room.adminName)} • ${room.participantsCount} spectateurs en direct</p>
       </div>
-      <button class="btn btn-outline btn-sm">Rejoindre la room</button>
+      <button class="btn ${isPriv ? 'btn-primary' : 'btn-outline'} btn-sm">${isPriv ? '🔑 Entrer avec code' : '▶ Regarder & Écrire'}</button>
     `;
-    card.querySelector('button').addEventListener('click', () => joinPublicRoom(room.id));
+    card.querySelector('button').addEventListener('click', () => {
+      if (isPriv) openPrivateModal(room);
+      else joinPublicRoom(room.id);
+    });
     grid.appendChild(card);
   }
 }
@@ -163,15 +177,17 @@ function renderAdBanner(el, ad) {
   el.querySelector('button').addEventListener('click', () => showToast(`Offre partenaire ${ad.sponsor} ouverte.`));
 }
 
-async function joinPublicRoom(roomId) {
+async function joinPublicRoom(roomId, inviteCode) {
   await ensureUser();
+  const body = { userId: state.user.id };
+  if (inviteCode) body.inviteCode = inviteCode;
   const res = await fetch(`/api/rooms/${roomId}/join`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ userId: state.user.id })
+    body: JSON.stringify(body)
   });
   const data = await res.json();
-  if (!res.ok) return showToast(data.error || 'Impossible de rejoindre la room.');
+  if (!res.ok) return showToast(data.error || 'Impossible de rejoindre le Live.');
   enterRoom(data.room);
 }
 
@@ -624,12 +640,21 @@ leaveRoom = function (notice) {
 $('btn-home').addEventListener('click', () => state.activeRoom && leaveRoom());
 $('btn-leave-room').addEventListener('click', () => leaveRoom());
 
-document.querySelectorAll('.tab').forEach((btn) => {
+document.querySelectorAll('.tab[data-filter]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('.tab[data-filter]').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
     state.filter = btn.dataset.filter;
     renderCatalog();
+  });
+});
+
+document.querySelectorAll('#lives-filter-tabs .tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#lives-filter-tabs .tab').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.livesFilter = btn.dataset.livesFilter;
+    renderPublicRooms();
   });
 });
 
@@ -682,24 +707,35 @@ $('form-create-room').addEventListener('submit', async (e) => {
   }
   $('modal-create-room').close();
   enterRoom(data.room);
-  showToast(`Room créée ! Code d’invitation : ${data.room.inviteCode}`);
+  showToast(`Live créé ! Code d’invitation : ${data.room.inviteCode}`);
 });
 
-const openPrivateModal = () => {
+const openPrivateModal = (room) => {
+  state.pendingPrivateRoomId = room && room.id ? room.id : null;
   $('private-error').classList.add('hidden');
   $('private-code-input').value = '';
+  const hint = $('modal-private').querySelector('.hint');
+  if (hint) {
+    hint.textContent = room && room.name
+      ? `🔒 Live privé « ${room.name} » : saisissez le code pour regarder et discuter.`
+      : 'Saisissez le code d’invitation transmis par l’administrateur de la room.';
+  }
   $('modal-private').showModal();
 };
-$('btn-join-private').addEventListener('click', openPrivateModal);
-$('btn-join-private-hero').addEventListener('click', openPrivateModal);
+$('btn-join-private').addEventListener('click', () => openPrivateModal(null));
+$('btn-join-private-hero').addEventListener('click', () => openPrivateModal(null));
 
 $('form-private').addEventListener('submit', async (e) => {
   e.preventDefault();
   await ensureUser();
-  const res = await fetch('/api/rooms/join-by-code', {
+  const code = $('private-code-input').value.trim().toUpperCase();
+  const url = state.pendingPrivateRoomId
+    ? `/api/rooms/${state.pendingPrivateRoomId}/join`
+    : '/api/rooms/join-by-code';
+  const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ inviteCode: $('private-code-input').value, userId: state.user.id })
+    body: JSON.stringify({ inviteCode: code, userId: state.user.id })
   });
   const data = await res.json();
   if (!res.ok) {
@@ -707,6 +743,7 @@ $('form-private').addEventListener('submit', async (e) => {
     $('private-error').classList.remove('hidden');
     return;
   }
+  state.pendingPrivateRoomId = null;
   $('modal-private').close();
   enterRoom(data.room);
 });
@@ -785,3 +822,6 @@ window.addEventListener('resize', () => {
 
 // Init
 ensureUser().then(loadBootstrap);
+setInterval(() => {
+  if (!state.activeRoom) loadBootstrap().catch(() => {});
+}, 8000);

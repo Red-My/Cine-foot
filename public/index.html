@@ -51,8 +51,15 @@
 
     <section class="section">
       <div class="section-head">
-        <h2>Rooms publiques en direct</h2>
-        <span class="hint">Destruction automatique à la fin du match ou du film</span>
+        <div>
+          <h2>🔴 Lives ouverts en direct (Publics &amp; Privés)</h2>
+          <span class="hint">Public = accès libre (regarder &amp; écrire) • Privé = 🔒 code requis</span>
+        </div>
+        <div class="filter-tabs" id="lives-filter-tabs" role="tablist">
+          <button class="tab active" data-lives-filter="all">Tous</button>
+          <button class="tab" data-lives-filter="public">🌐 Publics</button>
+          <button class="tab" data-lives-filter="private">🔒 Privés (Code)</button>
+        </div>
       </div>
       <div id="public-rooms-grid" class="card-grid"></div>
     </section>

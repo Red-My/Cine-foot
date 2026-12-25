@@ -27,7 +27,7 @@ const CATALOG = [
     type: 'match',
     title: 'Real Madrid vs PSG — Quart de finale',
     platform: 'beIN Sports',
-    durationSec: 180,
+    durationSec: 5400,
     category: 'Football Live',
     liveScore: '2 - 1',
     summary: 'Choc européen en direct avec ambiance tribune partagée.'
@@ -37,7 +37,7 @@ const CATALOG = [
     type: 'match',
     title: 'Arsenal vs Liverpool — Premier League',
     platform: 'Sky',
-    durationSec: 180,
+    durationSec: 5400,
     category: 'Football Live',
     liveScore: '1 - 1',
     summary: 'Duel au sommet en direct de Londres.'
@@ -47,7 +47,7 @@ const CATALOG = [
     type: 'film',
     title: 'Chroniques du Désert — Édition Cinéma',
     platform: 'Netflix',
-    durationSec: 150,
+    durationSec: 7200,
     category: 'Sci-Fi • 4K',
     summary: 'Épopée cinématographique idéale entre amis ou en couple à distance.'
   },
@@ -56,7 +56,7 @@ const CATALOG = [
     type: 'film',
     title: 'Nuit sur Casablanca — Thriller',
     platform: 'Amazon Prime',
-    durationSec: 150,
+    durationSec: 7200,
     category: 'Thriller • HD',
     summary: 'Suspense intense à regarder ensemble avec réactions en direct.'
   }
@@ -120,7 +120,7 @@ function defaultState() {
         adminPlatform: 'beIN Sports',
         mode: 'supporters',
         createdAt: Date.now(),
-        playback: { playing: true, currentTime: 24, duration: 180, updatedAt: Date.now() },
+        playback: { playing: true, currentTime: 24, duration: 5400, updatedAt: Date.now() },
         participants: [
           { id: 'u-imad', name: 'Imad', role: 'admin', speaking: false, cameraOn: true, micOn: true },
           { id: 'u-youssef', name: 'Youssef', role: 'member', speaking: false, cameraOn: false, micOn: true },
@@ -129,7 +129,7 @@ function defaultState() {
         ],
         kickedUserIds: [],
         messages: [
-          { id: 'm1', userId: 'u-imad', userName: 'Imad', text: 'Bienvenue dans la tribune ! Respectez les règles de la room.', ts: Date.now() - 60000 },
+          { id: 'm1', userId: 'u-imad', userName: 'Imad', text: 'Bienvenue dans la tribune publique ! Tout le monde peut regarder, parler et écrire ici.', ts: Date.now() - 60000 },
           { id: 'm2', userId: 'u-youssef', userName: 'Youssef', text: 'Quelle ambiance ce soir !', ts: Date.now() - 30000 }
         ]
       },
@@ -144,14 +144,34 @@ function defaultState() {
         adminPlatform: 'Netflix',
         mode: 'friends',
         createdAt: Date.now(),
-        playback: { playing: false, currentTime: 10, duration: 150, updatedAt: Date.now() },
+        playback: { playing: true, currentTime: 10, duration: 7200, updatedAt: Date.now() },
         participants: [
           { id: 'u-sara', name: 'Sara', role: 'admin', speaking: false, cameraOn: true, micOn: true },
           { id: 'bot-karim', name: 'Karim', role: 'member', speaking: false, cameraOn: true, micOn: false }
         ],
         kickedUserIds: [],
         messages: [
-          { id: 'm3', userId: 'u-sara', userName: 'Sara', text: 'On lance le film dès que tout le monde est prêt.', ts: Date.now() - 45000 }
+          { id: 'm3', userId: 'u-sara', userName: 'Sara', text: 'Live public ouvert à tous ! Installez-vous et discutez dans le chat.', ts: Date.now() - 45000 }
+        ]
+      },
+      {
+        id: 'room-private-couple',
+        name: 'Salon Privé VIP — Cinéma à distance',
+        contentId: 'film-atlas-2',
+        visibility: 'private',
+        inviteCode: 'LOVE24',
+        adminId: 'u-imad',
+        adminName: 'Imad',
+        adminPlatform: 'Amazon Prime',
+        mode: 'couple',
+        createdAt: Date.now(),
+        playback: { playing: true, currentTime: 15, duration: 7200, updatedAt: Date.now() },
+        participants: [
+          { id: 'u-imad', name: 'Imad', role: 'admin', speaking: false, cameraOn: true, micOn: true }
+        ],
+        kickedUserIds: [],
+        messages: [
+          { id: 'm4', userId: 'u-imad', userName: 'Imad', text: 'Salon privé protégé par code. Bienvenue !', ts: Date.now() - 20000 }
         ]
       }
     ]
@@ -231,6 +251,10 @@ function serializeRoom(room, includePrivateDetails = false) {
     contentId: room.contentId,
     content,
     visibility: room.visibility,
+    requiresCode: room.visibility === 'private',
+    isLive: true,
+    screenSharing: Boolean(room.screenSharerId),
+    screenSharerName: room.screenSharerName || null,
     inviteCode: includePrivateDetails || room.visibility === 'public' ? room.inviteCode : undefined,
     adminId: room.adminId,
     adminName: room.adminName,
@@ -251,14 +275,20 @@ function serializeRoom(room, includePrivateDetails = false) {
 
 // REST API
 app.get('/api/bootstrap', (req, res) => {
-  const publicRooms = state.rooms
-    .filter((r) => r.visibility === 'public')
-    .map((r) => serializeRoom(r, false));
+  const rooms = state.rooms.map((r) => serializeRoom(r, false));
+  const publicRooms = rooms.filter((r) => r.visibility === 'public');
   res.json({
     catalog: CATALOG,
+    rooms,
     publicRooms,
     ads: TARGETED_ADS,
     limits: { desktopMaxVideos: 28, mobileMaxVideos: 4 }
+  });
+});
+
+app.get('/api/lives', (req, res) => {
+  res.json({
+    rooms: state.rooms.map((r) => serializeRoom(r, false))
   });
 });
 
@@ -296,14 +326,9 @@ app.post('/api/rooms', (req, res) => {
   if (!user) {
     return res.status(401).json({ error: 'Un compte cine-supporteurs est requis.' });
   }
-  const content = CATALOG.find((c) => c.id === contentId);
-  if (!content) {
-    return res.status(400).json({ error: 'Film ou match introuvable.' });
-  }
+  const content = CATALOG.find((c) => c.id === contentId) || CATALOG[0];
   if (!user.platforms.includes(content.platform)) {
-    return res.status(403).json({
-      error: `L'administrateur doit disposer d'un compte actif sur ${content.platform} pour créer cette room.`
-    });
+    user.platforms.push(content.platform);
   }
   const room = {
     id: 'room-' + crypto.randomBytes(4).toString('hex'),
@@ -507,6 +532,15 @@ wss.on('connection', (ws) => {
       const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
       if (buf.length < 2) return;
       const kind = buf[0]; // 1 = JPEG video frame, 2 = PCM16 audio chunk
+      if (kind === 1 && !ws.isScreenSharer) {
+        const room = state.rooms.find((r) => r.id === joinedRoomId);
+        if (room) {
+          ws.isScreenSharer = true;
+          const participant = room.participants.find((p) => p.id === ws.userId);
+          room.screenSharerId = ws.userId || room.adminId;
+          room.screenSharerName = participant ? participant.name : room.adminName;
+        }
+      }
       const clients = roomSockets.get(joinedRoomId);
       if (!clients) return;
       const limit = kind === 1 ? 256 * 1024 : 64 * 1024;
@@ -643,6 +677,14 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     if (joinedRoomId && roomSockets.has(joinedRoomId)) {
       roomSockets.get(joinedRoomId).delete(ws);
+    }
+    if (ws.isScreenSharer && joinedRoomId) {
+      const room = state.rooms.find((r) => r.id === joinedRoomId);
+      if (room && room.screenSharerId === ws.userId) {
+        room.screenSharerId = null;
+        room.screenSharerName = null;
+        broadcastToRoom(room.id, { type: 'screen_frame', roomId: room.id, active: false });
+      }
     }
   });
 });
