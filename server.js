@@ -443,6 +443,28 @@ app.post('/api/rooms/:roomId/screen-frame', express.json({ limit: '4mb' }), (req
   res.json({ ok: true });
 });
 
+app.post('/api/rooms/:roomId/screen-audio', express.json({ limit: '2mb' }), (req, res) => {
+  const { userId, pcmBase64, sampleRate } = req.body || {};
+  const room = state.rooms.find((r) => r.id === req.params.roomId);
+  if (!room) return res.status(404).json({ error: 'Room introuvable.' });
+  const clients = roomSockets.get(room.id);
+  if (clients && typeof pcmBase64 === 'string' && pcmBase64.length > 0) {
+    const payload = JSON.stringify({
+      type: 'screen_audio',
+      roomId: room.id,
+      fromUserId: userId,
+      pcmBase64,
+      sampleRate: Number(sampleRate) || 16000
+    });
+    for (const client of clients) {
+      if (client.readyState === 1 && client.userId !== userId) {
+        client.send(payload);
+      }
+    }
+  }
+  res.json({ ok: true });
+});
+
 app.post('/api/rooms/:roomId/end', (req, res) => {
   const { adminId } = req.body || {};
   const room = state.rooms.find((r) => r.id === req.params.roomId);
@@ -474,6 +496,14 @@ wss.on('connection', (ws) => {
       const room = state.rooms.find((r) => r.id === joinedRoomId);
       if (room) {
         ws.send(JSON.stringify({ type: 'room_update', room: serializeRoom(room, true) }));
+        if (ws.userId) {
+          const clients = roomSockets.get(room.id);
+          for (const client of clients) {
+            if (client !== ws && client.readyState === 1) {
+              client.send(JSON.stringify({ type: 'peer_joined', roomId: room.id, userId: ws.userId }));
+            }
+          }
+        }
         if (room.screenSharerId) {
           ws.send(JSON.stringify({
             type: 'screen_share_state',
@@ -491,6 +521,16 @@ wss.on('connection', (ws) => {
 
     const room = state.rooms.find((r) => r.id === (msg.roomId || joinedRoomId));
     if (!room) return;
+
+    if (msg.type === 'media_state') {
+      const participant = room.participants.find((p) => p.id === msg.userId);
+      if (!participant) return;
+      if (typeof msg.cameraOn === 'boolean') participant.cameraOn = msg.cameraOn;
+      if (typeof msg.micOn === 'boolean') participant.micOn = msg.micOn;
+      if (typeof msg.speaking === 'boolean') participant.speaking = msg.speaking;
+      broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+      return;
+    }
 
     if (msg.type === 'screen_share_state') {
       const participant = room.participants.find((p) => p.id === msg.userId);
