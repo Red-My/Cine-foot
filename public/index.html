@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>cine-supporteurs — Matchs &amp; Films en groupe en temps réel</title>
+  <meta name="description" content="Regardez des matchs et des films en groupe avec vos amis ou votre famille en temps réel sur un écran partagé avec vidéo, audio et chat." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand" id="btn-home" role="button" tabindex="0">
+      <span class="brand-mark">CS</span>
+      <div>
+        <span class="brand-name">cine-supporteurs</span>
+        <span class="brand-sub">Cinéma &amp; Tribune en temps réel</span>
+      </div>
+    </div>
+    <nav class="topbar-actions">
+      <button id="btn-join-private" class="btn btn-outline">Rejoindre une Room privée</button>
+      <button id="btn-open-account" class="btn btn-primary">Mon compte</button>
+    </nav>
+  </header>
+
+  <main id="view-home" class="container">
+    <section class="hero" style="grid-template-columns:1fr;">
+      <div class="hero-copy">
+        <h1>Regardez vos matchs et vos films ensemble, même à distance.</h1>
+        <p>
+          Créez un salon privé sur invitation ou rejoignez une room publique. Partagez l’écran en temps réel,
+          parlez au micro avec déclenchement automatique de la caméra et échangez en direct entre amis ou en famille.
+        </p>
+        <div class="hero-cta">
+          <button id="btn-create-room" class="btn btn-primary btn-lg">Créer une Room</button>
+          <button id="btn-join-private-hero" class="btn btn-outline btn-lg">Entrer un code d’invitation</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>Matchs &amp; Films disponibles</h2>
+        <div class="filter-tabs" role="tablist">
+          <button class="tab active" data-filter="all">Tout</button>
+          <button class="tab" data-filter="match">Sport (beIN / Sky)</button>
+          <button class="tab" data-filter="film">Films (Netflix / Prime)</button>
+        </div>
+      </div>
+      <div id="catalog-grid" class="card-grid"></div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>Rooms publiques en direct</h2>
+        <span class="hint">Destruction automatique à la fin du match ou du film</span>
+      </div>
+      <div id="public-rooms-grid" class="card-grid"></div>
+    </section>
+
+    <section id="home-ad-banner" class="ad-banner" aria-label="Publicité ciblée"></section>
+  </main>
+
+  <main id="view-room" class="room-shell hidden">
+    <div class="room-header">
+      <div>
+        <div class="room-badges">
+          <span id="room-visibility-badge" class="badge"></span>
+          <span id="room-platform-badge" class="badge badge-platform"></span>
+          <span id="room-mode-badge" class="badge badge-neutral"></span>
+        </div>
+        <h1 id="room-title" class="room-title"></h1>
+      </div>
+      <div class="room-header-actions">
+        <div class="invite-pill">
+          Code : <strong id="room-code-display"></strong>
+          <button id="btn-copy-code" class="btn btn-xs">Copier</button>
+        </div>
+        <button id="btn-end-room" class="btn btn-danger hidden">Terminer &amp; Détruire la room</button>
+        <button id="btn-leave-room" class="btn btn-outline">Quitter</button>
+      </div>
+    </div>
+
+    <div class="room-layout">
+      <section class="stage-col">
+        <div class="player-frame">
+          <canvas id="stage-canvas" width="960" height="540"></canvas>
+          <video id="screen-video" class="screen-video hidden" autoplay playsinline controls></video>
+          <img id="mobile-screen-img" class="screen-video hidden" alt="Écran mobile partagé" />
+          <div class="player-overlay-top">
+            <span id="live-pill" class="live-indicator">EN DIRECT • SYNC</span>
+            <span id="timer-remaining" class="timer-pill"></span>
+          </div>
+          <div id="active-speaker-pip" class="speaker-pip hidden">
+            <span class="pip-dot"></span>
+            <span id="pip-name"></span> parle (Caméra activée)
+          </div>
+          <div class="player-controls">
+            <button id="btn-play-pause" class="btn btn-primary btn-sm">Pause</button>
+            <input id="player-seek" type="range" min="0" max="180" value="0" />
+            <span id="player-time" class="timecode">00:00 / 03:00</span>
+          </div>
+        </div>
+
+        <div class="media-bar">
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button id="btn-share-screen" class="btn btn-primary">Partager l’écran</button>
+            <button id="btn-toggle-camera" class="btn btn-outline">📷 Activer la caméra</button>
+            <button id="btn-speak" class="btn btn-outline">🎙️ Prendre la parole (Micro → Caméra auto)</button>
+          </div>
+          <div class="limit-info">
+            Affichage vidéo : <strong id="video-cap-readout"></strong>
+          </div>
+        </div>
+
+        <div class="participants-panel">
+          <div class="panel-head">
+            <h2>Participants à l’écran (<span id="shown-count">0</span> / <span id="max-video-count">28</span>)</h2>
+            <span id="overflow-count" class="hint"></span>
+          </div>
+          <div id="video-grid" class="video-grid"></div>
+        </div>
+
+        <div id="room-ad-banner" class="ad-banner compact" aria-label="Publicité ciblée"></div>
+      </section>
+
+      <aside class="chat-col">
+        <div class="panel-head">
+          <h2>Chat &amp; Modération</h2>
+          <span id="admin-label" class="hint"></span>
+        </div>
+        <div id="chat-messages" class="chat-messages"></div>
+        <form id="chat-form" class="chat-form">
+          <input id="chat-input" type="text" maxlength="280" placeholder="Écrire un message ou réagir..." autocomplete="off" />
+          <button type="submit" class="btn btn-primary">Envoyer</button>
+        </form>
+      </aside>
+    </div>
+  </main>
+
+  <!-- Modal Compte -->
+  <dialog id="modal-account" class="modal">
+    <form id="form-account" method="dialog" class="modal-body">
+      <h2>Compte cine-supporteurs</h2>
+      <p class="hint">Tous les participants doivent avoir un compte. L’administrateur doit aussi activer sa plateforme source.</p>
+      <label>Nom d’affichage
+        <input id="acc-name" type="text" required maxlength="40" value="Imad" />
+      </label>
+      <label>Email
+        <input id="acc-email" type="email" required maxlength="80" value="imad@cine-supporteurs.local" />
+      </label>
+      <fieldset class="platform-checks">
+        <legend>Plateformes connectées (requis pour créer une room)</legend>
+        <label><input type="checkbox" name="platform" value="Netflix" checked /> Netflix</label>
+        <label><input type="checkbox" name="platform" value="Amazon Prime" checked /> Amazon Prime</label>
+        <label><input type="checkbox" name="platform" value="beIN Sports" checked /> beIN Sports</label>
+        <label><input type="checkbox" name="platform" value="Sky" checked /> Sky</label>
+      </fieldset>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close>Annuler</button>
+        <button type="submit" class="btn btn-primary">Enregistrer</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal Créer Room -->
+  <dialog id="modal-create-room" class="modal">
+    <form id="form-create-room" class="modal-body">
+      <h2>Créer une nouvelle Room</h2>
+      <label>Nom du salon
+        <input id="create-name" type="text" required maxlength="70" placeholder="Ex : Soirée Ligue des Champions entre amis" />
+      </label>
+      <label>Film ou Match
+        <select id="create-content"></select>
+      </label>
+      <div class="two-col">
+        <label>Visibilité
+          <select id="create-visibility">
+            <option value="public">Publique (visible sur l’accueil)</option>
+            <option value="private">Privée (invitation obligatoire)</option>
+          </select>
+        </label>
+        <label>Ambiance
+          <select id="create-mode">
+            <option value="friends">Entre amis</option>
+            <option value="couple">Couple à distance</option>
+            <option value="family">En famille</option>
+            <option value="supporters">Tribune Supporters</option>
+          </select>
+        </label>
+      </div>
+      <p id="create-error" class="error-msg hidden"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close>Annuler</button>
+        <button type="submit" class="btn btn-primary">Lancer la Room</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal Rejoindre Room privée -->
+  <dialog id="modal-private" class="modal">
+    <form id="form-private" class="modal-body">
+      <h2>Rejoindre une Room privée</h2>
+      <p class="hint">Saisissez le code d’invitation transmis par l’administrateur de la room.</p>
+      <label>Code d’invitation
+        <input id="private-code-input" type="text" required maxlength="12" placeholder="Ex : UCL2026" />
+      </label>
+      <p id="private-error" class="error-msg hidden"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" data-close>Annuler</button>
+        <button type="submit" class="btn btn-primary">Rejoindre</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script src="app.js"></script>
+</body>
+</html>

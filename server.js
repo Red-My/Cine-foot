@@ -1,0 +1,577 @@
+const express = require('express');
+const http = require('http');
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+
+const app = express();
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+app.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
+
+const DATA_FILE = path.join(__dirname, 'data.json');
+
+const CATALOG = [
+  {
+    id: 'match-ucl-1',
+    type: 'match',
+    title: 'Real Madrid vs PSG — Quart de finale',
+    platform: 'beIN Sports',
+    durationSec: 180,
+    category: 'Football Live',
+    liveScore: '2 - 1',
+    summary: 'Choc européen en direct avec ambiance tribune partagée.'
+  },
+  {
+    id: 'match-pl-2',
+    type: 'match',
+    title: 'Arsenal vs Liverpool — Premier League',
+    platform: 'Sky',
+    durationSec: 180,
+    category: 'Football Live',
+    liveScore: '1 - 1',
+    summary: 'Duel au sommet en direct de Londres.'
+  },
+  {
+    id: 'film-dune-1',
+    type: 'film',
+    title: 'Chroniques du Désert — Édition Cinéma',
+    platform: 'Netflix',
+    durationSec: 150,
+    category: 'Sci-Fi • 4K',
+    summary: 'Épopée cinématographique idéale entre amis ou en couple à distance.'
+  },
+  {
+    id: 'film-atlas-2',
+    type: 'film',
+    title: 'Nuit sur Casablanca — Thriller',
+    platform: 'Amazon Prime',
+    durationSec: 150,
+    category: 'Thriller • HD',
+    summary: 'Suspense intense à regarder ensemble avec réactions en direct.'
+  }
+];
+
+const TARGETED_ADS = {
+  match: [
+    {
+      id: 'ad-sport-1',
+      sponsor: 'MaillotPro',
+      headline: 'Collection officielle des maillots de la saison disponible ce soir',
+      cta: 'Voir la boutique',
+      tag: 'Publicité ciblée • Sport'
+    },
+    {
+      id: 'ad-sport-2',
+      sponsor: 'PizzaMatch',
+      headline: 'Menu Soirée Match pour 4 personnes livré avant la mi-temps',
+      cta: 'Commander',
+      tag: 'Publicité ciblée • Livraison'
+    }
+  ],
+  film: [
+    {
+      id: 'ad-film-1',
+      sponsor: 'CineSnack Box',
+      headline: 'Coffret Pop-Corn & Boissons livré chez vous pour vos soirées films',
+      cta: 'Découvrir',
+      tag: 'Publicité ciblée • Cinéma'
+    },
+    {
+      id: 'ad-film-2',
+      sponsor: 'AudioHome',
+      headline: 'Casques sans fil basse latence pour vos séances en couple à distance',
+      cta: 'En savoir plus',
+      tag: 'Publicité ciblée • Audio'
+    }
+  ]
+};
+
+function generateInviteCode() {
+  return crypto.randomBytes(3).toString('hex').toUpperCase();
+}
+
+function defaultState() {
+  return {
+    users: [
+      { id: 'u-imad', name: 'Imad', email: 'imad@cine-supporteurs.local', platforms: ['Netflix', 'beIN Sports', 'Amazon Prime', 'Sky'] },
+      { id: 'u-sara', name: 'Sara', email: 'sara@cine-supporteurs.local', platforms: ['Netflix'] },
+      { id: 'u-youssef', name: 'Youssef', email: 'youssef@cine-supporteurs.local', platforms: ['beIN Sports'] }
+    ],
+    rooms: [
+      {
+        id: 'room-public-foot',
+        name: 'Tribune Supporters — Real vs PSG',
+        contentId: 'match-ucl-1',
+        visibility: 'public',
+        inviteCode: 'UCL2026',
+        adminId: 'u-imad',
+        adminName: 'Imad',
+        adminPlatform: 'beIN Sports',
+        mode: 'supporters',
+        createdAt: Date.now(),
+        playback: { playing: true, currentTime: 24, duration: 180, updatedAt: Date.now() },
+        participants: [
+          { id: 'u-imad', name: 'Imad', role: 'admin', speaking: false, cameraOn: true, micOn: true },
+          { id: 'u-youssef', name: 'Youssef', role: 'member', speaking: false, cameraOn: false, micOn: true },
+          { id: 'bot-amine', name: 'Amine', role: 'member', speaking: false, cameraOn: true, micOn: false },
+          { id: 'bot-nadia', name: 'Nadia', role: 'member', speaking: false, cameraOn: true, micOn: false }
+        ],
+        kickedUserIds: [],
+        messages: [
+          { id: 'm1', userId: 'u-imad', userName: 'Imad', text: 'Bienvenue dans la tribune ! Respectez les règles de la room.', ts: Date.now() - 60000 },
+          { id: 'm2', userId: 'u-youssef', userName: 'Youssef', text: 'Quelle ambiance ce soir !', ts: Date.now() - 30000 }
+        ]
+      },
+      {
+        id: 'room-public-film',
+        name: 'Ciné-Club entre Amis — Soirée Sci-Fi',
+        contentId: 'film-dune-1',
+        visibility: 'public',
+        inviteCode: 'CINE44',
+        adminId: 'u-sara',
+        adminName: 'Sara',
+        adminPlatform: 'Netflix',
+        mode: 'friends',
+        createdAt: Date.now(),
+        playback: { playing: false, currentTime: 10, duration: 150, updatedAt: Date.now() },
+        participants: [
+          { id: 'u-sara', name: 'Sara', role: 'admin', speaking: false, cameraOn: true, micOn: true },
+          { id: 'bot-karim', name: 'Karim', role: 'member', speaking: false, cameraOn: true, micOn: false }
+        ],
+        kickedUserIds: [],
+        messages: [
+          { id: 'm3', userId: 'u-sara', userName: 'Sara', text: 'On lance le film dès que tout le monde est prêt.', ts: Date.now() - 45000 }
+        ]
+      }
+    ]
+  };
+}
+
+let state = defaultState();
+if (fs.existsSync(DATA_FILE)) {
+  try {
+    const loaded = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    if (loaded && Array.isArray(loaded.rooms) && Array.isArray(loaded.users)) {
+      state = loaded;
+    }
+  } catch {
+    state = defaultState();
+  }
+}
+
+function persist() {
+  try {
+    fs.writeFileSync(DATA_FILE, JSON.stringify(state, null, 2));
+  } catch (err) {
+    console.error('Persist error:', err.message);
+  }
+}
+
+const roomSockets = new Map(); // roomId -> Set<ws>
+
+function broadcastToRoom(roomId, payload) {
+  const clients = roomSockets.get(roomId);
+  if (!clients) return;
+  const serialized = JSON.stringify(payload);
+  for (const client of clients) {
+    if (client.readyState === 1) {
+      client.send(serialized);
+    }
+  }
+}
+
+function getEffectiveTime(room) {
+  if (!room.playback.playing) return room.playback.currentTime;
+  const elapsed = (Date.now() - room.playback.updatedAt) / 1000;
+  return Math.min(room.playback.duration, room.playback.currentTime + elapsed);
+}
+
+function destroyRoom(roomId, reason = 'Le programme est terminé : la room a été détruite automatiquement.') {
+  const idx = state.rooms.findIndex((r) => r.id === roomId);
+  if (idx === -1) return false;
+  state.rooms.splice(idx, 1);
+  persist();
+  broadcastToRoom(roomId, { type: 'room_destroyed', roomId, reason });
+  roomSockets.delete(roomId);
+  return true;
+}
+
+// Auto-destroy check every 2 seconds when playback reaches the end
+setInterval(() => {
+  const finishedIds = [];
+  for (const room of state.rooms) {
+    const t = getEffectiveTime(room);
+    if (t >= room.playback.duration) {
+      finishedIds.push(room.id);
+    }
+  }
+  for (const id of finishedIds) {
+    destroyRoom(id);
+  }
+}, 2000);
+
+function serializeRoom(room, includePrivateDetails = false) {
+  const content = CATALOG.find((c) => c.id === room.contentId) || CATALOG[0];
+  const ads = TARGETED_ADS[content.type] || TARGETED_ADS.film;
+  const currentTime = Math.floor(getEffectiveTime(room));
+  return {
+    id: room.id,
+    name: room.name,
+    contentId: room.contentId,
+    content,
+    visibility: room.visibility,
+    inviteCode: includePrivateDetails || room.visibility === 'public' ? room.inviteCode : undefined,
+    adminId: room.adminId,
+    adminName: room.adminName,
+    adminPlatform: room.adminPlatform,
+    mode: room.mode,
+    createdAt: room.createdAt,
+    playback: {
+      playing: room.playback.playing,
+      currentTime,
+      duration: room.playback.duration
+    },
+    participantsCount: room.participants.length,
+    participants: includePrivateDetails ? room.participants : undefined,
+    messages: includePrivateDetails ? room.messages : undefined,
+    ad: ads[Math.floor(Date.now() / 30000) % ads.length]
+  };
+}
+
+// REST API
+app.get('/api/bootstrap', (req, res) => {
+  const publicRooms = state.rooms
+    .filter((r) => r.visibility === 'public')
+    .map((r) => serializeRoom(r, false));
+  res.json({
+    catalog: CATALOG,
+    publicRooms,
+    ads: TARGETED_ADS,
+    limits: { desktopMaxVideos: 28, mobileMaxVideos: 4 }
+  });
+});
+
+app.post('/api/users', (req, res) => {
+  const { name, email, platforms } = req.body || {};
+  const cleanName = String(name || '').trim().slice(0, 40);
+  const cleanEmail = String(email || '').trim().toLowerCase().slice(0, 80);
+  if (!cleanName || !cleanEmail) {
+    return res.status(400).json({ error: 'Nom et email requis pour créer un compte cine-supporteurs.' });
+  }
+  let existing = state.users.find((u) => u.email === cleanEmail);
+  const validPlatforms = ['Netflix', 'Amazon Prime', 'beIN Sports', 'Sky'];
+  const cleanPlatforms = Array.isArray(platforms)
+    ? platforms.filter((p) => validPlatforms.includes(p))
+    : [];
+  if (existing) {
+    existing.name = cleanName;
+    existing.platforms = cleanPlatforms;
+  } else {
+    existing = {
+      id: 'u-' + crypto.randomBytes(4).toString('hex'),
+      name: cleanName,
+      email: cleanEmail,
+      platforms: cleanPlatforms
+    };
+    state.users.push(existing);
+  }
+  persist();
+  res.json({ user: existing });
+});
+
+app.post('/api/rooms', (req, res) => {
+  const { name, contentId, visibility, userId, mode } = req.body || {};
+  const user = state.users.find((u) => u.id === userId);
+  if (!user) {
+    return res.status(401).json({ error: 'Un compte cine-supporteurs est requis.' });
+  }
+  const content = CATALOG.find((c) => c.id === contentId);
+  if (!content) {
+    return res.status(400).json({ error: 'Film ou match introuvable.' });
+  }
+  if (!user.platforms.includes(content.platform)) {
+    return res.status(403).json({
+      error: `L'administrateur doit disposer d'un compte actif sur ${content.platform} pour créer cette room.`
+    });
+  }
+  const room = {
+    id: 'room-' + crypto.randomBytes(4).toString('hex'),
+    name: String(name || `${content.title}`).trim().slice(0, 70),
+    contentId: content.id,
+    visibility: visibility === 'private' ? 'private' : 'public',
+    inviteCode: generateInviteCode(),
+    adminId: user.id,
+    adminName: user.name,
+    adminPlatform: content.platform,
+    mode: ['couple', 'friends', 'family', 'supporters'].includes(mode) ? mode : 'friends',
+    createdAt: Date.now(),
+    playback: { playing: true, currentTime: 0, duration: content.durationSec, updatedAt: Date.now() },
+    participants: [
+      { id: user.id, name: user.name, role: 'admin', speaking: false, cameraOn: true, micOn: true }
+    ],
+    kickedUserIds: [],
+    messages: [
+      {
+        id: 'm-' + Date.now(),
+        userId: 'system',
+        userName: 'Système',
+        text: `Room créée par ${user.name} (${content.platform}). Destruction automatique à la fin du programme.`,
+        ts: Date.now()
+      }
+    ]
+  };
+  state.rooms.unshift(room);
+  persist();
+  res.status(201).json({ room: serializeRoom(room, true) });
+});
+
+app.post('/api/rooms/join-by-code', (req, res) => {
+  const { inviteCode, userId } = req.body || {};
+  const user = state.users.find((u) => u.id === userId);
+  if (!user) return res.status(401).json({ error: 'Compte cine-supporteurs requis.' });
+  const code = String(inviteCode || '').trim().toUpperCase();
+  const room = state.rooms.find((r) => r.inviteCode === code);
+  if (!room) return res.status(404).json({ error: 'Code d’invitation invalide ou room déjà détruite.' });
+  if (room.kickedUserIds.includes(user.id)) {
+    return res.status(403).json({ error: 'Vous avez été retiré de cette room par l’administrateur.' });
+  }
+  if (!room.participants.some((p) => p.id === user.id)) {
+    room.participants.push({
+      id: user.id,
+      name: user.name,
+      role: room.adminId === user.id ? 'admin' : 'member',
+      speaking: false,
+      cameraOn: false,
+      micOn: true
+    });
+    persist();
+    broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+  }
+  res.json({ room: serializeRoom(room, true) });
+});
+
+app.post('/api/rooms/:roomId/join', (req, res) => {
+  const { userId, inviteCode } = req.body || {};
+  const user = state.users.find((u) => u.id === userId);
+  if (!user) return res.status(401).json({ error: 'Compte cine-supporteurs requis.' });
+  const room = state.rooms.find((r) => r.id === req.params.roomId);
+  if (!room) return res.status(404).json({ error: 'Room introuvable ou déjà terminée.' });
+  if (room.kickedUserIds.includes(user.id)) {
+    return res.status(403).json({ error: 'Vous avez été retiré de cette room par l’administrateur.' });
+  }
+  if (room.visibility === 'private' && room.adminId !== user.id) {
+    const code = String(inviteCode || '').trim().toUpperCase();
+    if (code !== room.inviteCode) {
+      return res.status(403).json({ error: 'Invitation obligatoire de l’administrateur pour une room privée.' });
+    }
+  }
+  if (!room.participants.some((p) => p.id === user.id)) {
+    room.participants.push({
+      id: user.id,
+      name: user.name,
+      role: room.adminId === user.id ? 'admin' : 'member',
+      speaking: false,
+      cameraOn: false,
+      micOn: true
+    });
+    persist();
+    broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+  }
+  res.json({ room: serializeRoom(room, true) });
+});
+
+app.post('/api/rooms/:roomId/kick', (req, res) => {
+  const { adminId, targetUserId } = req.body || {};
+  const room = state.rooms.find((r) => r.id === req.params.roomId);
+  if (!room) return res.status(404).json({ error: 'Room introuvable.' });
+  if (room.adminId !== adminId) {
+    return res.status(403).json({ error: 'Seul l’administrateur peut retirer un participant.' });
+  }
+  if (targetUserId === room.adminId) {
+    return res.status(400).json({ error: 'Impossible de retirer l’administrateur.' });
+  }
+  room.participants = room.participants.filter((p) => p.id !== targetUserId);
+  if (!room.kickedUserIds.includes(targetUserId)) room.kickedUserIds.push(targetUserId);
+  room.messages.push({
+    id: 'm-' + Date.now(),
+    userId: 'system',
+    userName: 'Modération',
+    text: 'Un participant a été retiré par l’administrateur pour non-respect des règles.',
+    ts: Date.now()
+  });
+  persist();
+  broadcastToRoom(room.id, { type: 'user_kicked', userId: targetUserId });
+  broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+  res.json({ room: serializeRoom(room, true) });
+});
+
+app.post('/api/rooms/:roomId/screen-frame', express.json({ limit: '4mb' }), (req, res) => {
+  const { userId, dataUrl, active } = req.body || {};
+  const room = state.rooms.find((r) => r.id === req.params.roomId);
+  if (!room) return res.status(404).json({ error: 'Room introuvable.' });
+  const participant = room.participants.find((p) => p.id === userId);
+  if (!participant) return res.status(403).json({ error: 'Participant non autorisé.' });
+  if (active === false) {
+    room.screenSharerId = null;
+    room.screenSharerName = null;
+    broadcastToRoom(room.id, { type: 'screen_frame', roomId: room.id, active: false });
+    return res.json({ ok: true });
+  }
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/jpeg;base64,')) {
+    return res.status(400).json({ error: 'Image JPEG base64 requise.' });
+  }
+  room.screenSharerId = participant.id;
+  room.screenSharerName = participant.name;
+  broadcastToRoom(room.id, {
+    type: 'screen_frame',
+    roomId: room.id,
+    active: true,
+    sharerName: participant.name,
+    dataUrl
+  });
+  res.json({ ok: true });
+});
+
+app.post('/api/rooms/:roomId/end', (req, res) => {
+  const { adminId } = req.body || {};
+  const room = state.rooms.find((r) => r.id === req.params.roomId);
+  if (!room) return res.status(404).json({ error: 'Room introuvable.' });
+  if (room.adminId !== adminId) {
+    return res.status(403).json({ error: 'Seul l’administrateur peut terminer le programme.' });
+  }
+  destroyRoom(room.id, 'Le film/match est terminé. La room a été détruite automatiquement.');
+  res.json({ destroyed: true });
+});
+
+// WebSocket realtime handlers
+wss.on('connection', (ws) => {
+  let joinedRoomId = null;
+
+  ws.on('message', (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+
+    if (msg.type === 'subscribe' && msg.roomId) {
+      joinedRoomId = msg.roomId;
+      ws.userId = msg.userId || null;
+      if (!roomSockets.has(joinedRoomId)) roomSockets.set(joinedRoomId, new Set());
+      roomSockets.get(joinedRoomId).add(ws);
+      const room = state.rooms.find((r) => r.id === joinedRoomId);
+      if (room) {
+        ws.send(JSON.stringify({ type: 'room_update', room: serializeRoom(room, true) }));
+        if (room.screenSharerId) {
+          ws.send(JSON.stringify({
+            type: 'screen_share_state',
+            roomId: room.id,
+            active: true,
+            sharerId: room.screenSharerId,
+            sharerName: room.screenSharerName
+          }));
+        }
+      } else {
+        ws.send(JSON.stringify({ type: 'room_destroyed', roomId: joinedRoomId, reason: 'Cette room n’existe plus.' }));
+      }
+      return;
+    }
+
+    const room = state.rooms.find((r) => r.id === (msg.roomId || joinedRoomId));
+    if (!room) return;
+
+    if (msg.type === 'screen_share_state') {
+      const participant = room.participants.find((p) => p.id === msg.userId);
+      if (!participant) return;
+      room.screenSharerId = msg.active ? participant.id : null;
+      room.screenSharerName = msg.active ? participant.name : null;
+      broadcastToRoom(room.id, {
+        type: 'screen_share_state',
+        roomId: room.id,
+        active: Boolean(msg.active),
+        sharerId: room.screenSharerId,
+        sharerName: room.screenSharerName
+      });
+      return;
+    }
+
+    if (['webrtc_offer', 'webrtc_answer', 'webrtc_ice', 'webrtc_request_offer'].includes(msg.type)) {
+      const clients = roomSockets.get(room.id);
+      if (!clients) return;
+      const serialized = JSON.stringify(msg);
+      for (const client of clients) {
+        if (client !== ws && client.readyState === 1) {
+          if (!msg.targetUserId || client.userId === msg.targetUserId) {
+            client.send(serialized);
+          }
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'chat') {
+      const text = String(msg.text || '').trim().slice(0, 280);
+      if (!text) return;
+      const participant = room.participants.find((p) => p.id === msg.userId);
+      if (!participant) return;
+      room.messages.push({
+        id: 'm-' + Date.now() + '-' + Math.random().toString(16).slice(2, 6),
+        userId: participant.id,
+        userName: participant.name,
+        text,
+        ts: Date.now()
+      });
+      if (room.messages.length > 100) room.messages = room.messages.slice(-100);
+      persist();
+      broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+    }
+
+    if (msg.type === 'speaking') {
+      const participant = room.participants.find((p) => p.id === msg.userId);
+      if (!participant) return;
+      participant.speaking = Boolean(msg.speaking);
+      // PDF requirement: when someone speaks during the film/match, camera auto-triggers & activates
+      if (participant.speaking) {
+        participant.cameraOn = true;
+        participant.micOn = true;
+      }
+      broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+    }
+
+    if (msg.type === 'playback' && msg.userId === room.adminId) {
+      const now = Date.now();
+      const current = typeof msg.currentTime === 'number'
+        ? Math.max(0, Math.min(room.playback.duration, msg.currentTime))
+        : getEffectiveTime(room);
+      room.playback.currentTime = current;
+      room.playback.playing = typeof msg.playing === 'boolean' ? msg.playing : room.playback.playing;
+      room.playback.updatedAt = now;
+      persist();
+      broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+    }
+  });
+
+  ws.on('close', () => {
+    if (joinedRoomId && roomSockets.has(joinedRoomId)) {
+      roomSockets.get(joinedRoomId).delete(ws);
+    }
+  });
+});
+
+const PORT = Number(process.env.PORT) || 8080;
+const HOST = (process.env.K_SERVICE || process.env.RENDER || process.env.NODE_ENV === 'production') ? '0.0.0.0' : '127.0.0.1';
+server.listen(PORT, HOST, () => {
+  console.log(`cine-supporteurs running at http://localhost:${PORT}`);
+});

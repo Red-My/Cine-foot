@@ -1,0 +1,14 @@
+{
+  "name": "cine-supporteurs",
+  "version": "1.0.0",
+  "description": "Application web de watch-party temps réel pour regarder des matchs et des films en groupe",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  }
+}
