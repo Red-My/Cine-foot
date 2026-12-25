@@ -296,11 +296,30 @@ function connectRoomSocket(roomId) {
   if (state.ws) state.ws.close();
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  ws.binaryType = 'blob';
   state.ws = ws;
+  let lastWebBlobUrl = null;
   ws.addEventListener('open', () => {
     ws.send(JSON.stringify({ type: 'subscribe', roomId, userId: state.user?.id }));
   });
   ws.addEventListener('message', async (ev) => {
+    if (ev.data instanceof Blob) {
+      const url = URL.createObjectURL(ev.data);
+      const loader = new Image();
+      loader.onload = () => {
+        const img = $('mobile-screen-img');
+        img.src = url;
+        img.classList.remove('hidden');
+        $('stage-canvas').classList.add('hidden');
+        $('screen-video').classList.add('hidden');
+        $('live-pill').textContent = 'ÉCRAN MOBILE HD • EN DIRECT';
+        if (lastWebBlobUrl) URL.revokeObjectURL(lastWebBlobUrl);
+        lastWebBlobUrl = url;
+      };
+      loader.onerror = () => URL.revokeObjectURL(url);
+      loader.src = url;
+      return;
+    }
     const msg = JSON.parse(ev.data);
     if (msg.type === 'room_update' && msg.room) {
       state.activeRoom = msg.room;

@@ -443,6 +443,27 @@ app.post('/api/rooms/:roomId/screen-frame', express.json({ limit: '4mb' }), (req
   res.json({ ok: true });
 });
 
+app.post('/api/rooms/:roomId/screen-bin', express.raw({ type: 'application/octet-stream', limit: '2mb' }), (req, res) => {
+  const userId = String(req.query.userId || '');
+  const room = state.rooms.find((r) => r.id === req.params.roomId);
+  if (!room) return res.status(404).end();
+  const participant = room.participants.find((p) => p.id === userId);
+  if (!participant) return res.status(403).end();
+  if (!Buffer.isBuffer(req.body) || req.body.length < 100) return res.status(400).end();
+
+  room.screenSharerId = participant.id;
+  room.screenSharerName = participant.name;
+  const clients = roomSockets.get(room.id);
+  if (clients) {
+    for (const client of clients) {
+      if (client.readyState === 1 && client.userId !== userId && client.bufferedAmount < 512 * 1024) {
+        client.send(req.body, { binary: true });
+      }
+    }
+  }
+  res.status(200).send('ok');
+});
+
 app.post('/api/rooms/:roomId/screen-audio', express.json({ limit: '2mb' }), (req, res) => {
   const { userId, pcmBase64, sampleRate } = req.body || {};
   const room = state.rooms.find((r) => r.id === req.params.roomId);
