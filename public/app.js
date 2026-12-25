@@ -6,6 +6,7 @@ const state = {
   ads: { match: [], film: [] },
   filter: 'all',
   livesFilter: 'all',
+  livesQuery: '',
   pendingPrivateRoomId: null,
   activeRoom: null,
   ws: null,
@@ -14,6 +15,10 @@ const state = {
   screenStream: null,
   peers: new Map()
 };
+
+function normText(str) {
+  return String(str || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
 
 const ICE_CONFIG = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 
@@ -132,13 +137,20 @@ function renderCatalog() {
 function renderPublicRooms() {
   const grid = $('public-rooms-grid');
   grid.innerHTML = '';
+  const q = normText(state.livesQuery);
   const list = state.rooms.filter((r) => {
-    if (state.livesFilter === 'public') return r.visibility !== 'private';
-    if (state.livesFilter === 'private') return r.visibility === 'private';
+    if (state.livesFilter === 'public' && r.visibility === 'private') return false;
+    if (state.livesFilter === 'private' && r.visibility !== 'private') return false;
+    if (q) {
+      const hay = normText(`${r.name} ${r.adminName} ${r.adminPlatform} ${r.content ? r.content.title : ''}`);
+      if (!hay.includes(q)) return false;
+    }
     return true;
   });
   if (!list.length) {
-    grid.innerHTML = '<p class="hint">Aucun Live actif dans cette catégorie pour le moment. Créez le premier !</p>';
+    grid.innerHTML = q
+      ? `<p class="hint">Aucun Live ouvert trouvé pour « ${escapeHtml(state.livesQuery.trim())} ».</p>`
+      : '<p class="hint">Aucun Live actif dans cette catégorie pour le moment. Créez le premier !</p>';
     return;
   }
   for (const room of list) {
@@ -657,6 +669,27 @@ document.querySelectorAll('#lives-filter-tabs .tab').forEach((btn) => {
     renderPublicRooms();
   });
 });
+
+const webLivesSearch = $('web-lives-search');
+if (webLivesSearch) {
+  webLivesSearch.addEventListener('input', () => {
+    state.livesQuery = webLivesSearch.value;
+    renderPublicRooms();
+  });
+  webLivesSearch.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      state.livesQuery = webLivesSearch.value;
+      loadBootstrap();
+    }
+  });
+}
+const btnWebLivesSearch = $('btn-web-lives-search');
+if (btnWebLivesSearch && webLivesSearch) {
+  btnWebLivesSearch.addEventListener('click', () => {
+    state.livesQuery = webLivesSearch.value;
+    loadBootstrap();
+  });
+}
 
 document.querySelectorAll('[data-close]').forEach((btn) => {
   btn.addEventListener('click', () => btn.closest('dialog').close());

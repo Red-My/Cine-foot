@@ -287,9 +287,18 @@ app.get('/api/bootstrap', (req, res) => {
 });
 
 app.get('/api/lives', (req, res) => {
-  res.json({
-    rooms: state.rooms.map((r) => serializeRoom(r, false))
-  });
+  const q = String(req.query.q || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  let rooms = state.rooms.map((r) => serializeRoom(r, false));
+  if (q) {
+    rooms = rooms.filter((r) => {
+      const hay = `${r.name} ${r.adminName} ${r.adminPlatform} ${r.content ? r.content.title : ''}`
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      return hay.includes(q);
+    });
+  }
+  res.json({ rooms });
 });
 
 app.post('/api/users', (req, res) => {
