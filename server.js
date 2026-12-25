@@ -501,7 +501,23 @@ app.post('/api/rooms/:roomId/end', (req, res) => {
 wss.on('connection', (ws) => {
   let joinedRoomId = null;
 
-  ws.on('message', (raw) => {
+  ws.on('message', (raw, isBinary) => {
+    if (isBinary) {
+      if (!joinedRoomId) return;
+      const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+      if (buf.length < 2) return;
+      const kind = buf[0]; // 1 = JPEG video frame, 2 = PCM16 audio chunk
+      const clients = roomSockets.get(joinedRoomId);
+      if (!clients) return;
+      const limit = kind === 1 ? 256 * 1024 : 64 * 1024;
+      for (const client of clients) {
+        if (client !== ws && client.readyState === 1 && client.userId !== ws.userId && client.bufferedAmount < limit) {
+          client.send(buf, { binary: true });
+        }
+      }
+      return;
+    }
+
     let msg;
     try {
       msg = JSON.parse(raw.toString());

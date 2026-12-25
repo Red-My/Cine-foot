@@ -296,15 +296,21 @@ function connectRoomSocket(roomId) {
   if (state.ws) state.ws.close();
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${location.host}/ws`);
-  ws.binaryType = 'blob';
+  ws.binaryType = 'arraybuffer';
   state.ws = ws;
   let lastWebBlobUrl = null;
   ws.addEventListener('open', () => {
     ws.send(JSON.stringify({ type: 'subscribe', roomId, userId: state.user?.id }));
   });
   ws.addEventListener('message', async (ev) => {
-    if (ev.data instanceof Blob) {
-      const url = URL.createObjectURL(ev.data);
+    if (ev.data instanceof ArrayBuffer) {
+      const u8 = new Uint8Array(ev.data);
+      if (u8.length < 2) return;
+      let blob = null;
+      if (u8[0] === 0x01) blob = new Blob([u8.subarray(1)], { type: 'image/jpeg' });
+      else if (u8[0] === 0xFF && u8[1] === 0xD8) blob = new Blob([u8], { type: 'image/jpeg' });
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
       const loader = new Image();
       loader.onload = () => {
         const img = $('mobile-screen-img');
@@ -312,7 +318,7 @@ function connectRoomSocket(roomId) {
         img.classList.remove('hidden');
         $('stage-canvas').classList.add('hidden');
         $('screen-video').classList.add('hidden');
-        $('live-pill').textContent = 'ÉCRAN MOBILE HD • EN DIRECT';
+        $('live-pill').textContent = 'ÉCRAN MOBILE • EN DIRECT';
         if (lastWebBlobUrl) URL.revokeObjectURL(lastWebBlobUrl);
         lastWebBlobUrl = url;
       };
