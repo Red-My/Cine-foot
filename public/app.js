@@ -320,49 +320,110 @@ function leaveRoom(notice) {
   if (notice) showToast(notice);
 }
 
+let webAudioCtx = null;
+let webNextScreenAudioTime = 0;
+let webNextVoiceTime = 0;
+let webSoundEnabled = true;
+let webWsKeepalive = null;
+let webWsReconnect = null;
+const webRemoteCamFrames = new Map();
+
+function unlockWebAudio() {
+  try {
+    if (!webAudioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) webAudioCtx = new AC();
+    }
+    if (webAudioCtx && webAudioCtx.state === 'suspended') {
+      webAudioCtx.resume().catch(() => {});
+    }
+  } catch {}
+}
+
+function playWebPcm16(bytes, isVoice) {
+  if (!webSoundEnabled) return;
+  unlockWebAudio();
+  if (!webAudioCtx) return;
+  try {
+    const len = Math.floor(bytes.byteLength / 2);
+    if (len <= 0) return;
+    const now = webAudioCtx.currentTime;
+    let nextT = isVoice ? webNextVoiceTime : webNextScreenAudioTime;
+    if (nextT > now + 0.35) return;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const floatBuf = new Float32Array(len);
+    for (let i = 0; i < len; i++) floatBuf[i] = view.getInt16(i * 2, true) / 32768.0;
+    const ab = webAudioCtx.createBuffer(1, len, 16000);
+    ab.getChannelData(0).set(floatBuf);
+    const src = webAudioCtx.createBufferSource();
+    src.buffer = ab;
+    src.connect(webAudioCtx.destination);
+    if (nextT < now + 0.015) nextT = now + 0.025;
+    src.start(nextT);
+    nextT += ab.duration;
+    if (isVoice) webNextVoiceTime = nextT;
+    else webNextScreenAudioTime = nextT;
+  } catch {}
+}
+
 function connectRoomSocket(roomId) {
-  if (state.ws) state.ws.close();
+  if (webWsKeepalive) { clearInterval(webWsKeepalive); webWsKeepalive = null; }
+  if (webWsReconnect) { clearTimeout(webWsReconnect); webWsReconnect = null; }
+  if (state.ws) { try { state.ws.onclose = null; state.ws.close(); } catch {} state.ws = null; }
+  webNextScreenAudioTime = 0;
+  webNextVoiceTime = 0;
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(`${proto}//${location.host}/ws`);
   ws.binaryType = 'arraybuffer';
   state.ws = ws;
   let lastWebBlobUrl = null;
-  let webAudioCtx = null;
-  let webNextAudioTime = 0;
-  function playWebPcm16(bytes) {
-    try {
-      if (!webAudioCtx) {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        if (AC) webAudioCtx = new AC();
-      }
-      if (!webAudioCtx) return;
-      if (webAudioCtx.state === 'suspended') webAudioCtx.resume().catch(() => {});
-      const len = Math.floor(bytes.byteLength / 2);
-      if (len <= 0) return;
-      const now = webAudioCtx.currentTime;
-      if (webNextAudioTime > now + 0.35) return;
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const floatBuf = new Float32Array(len);
-      for (let i = 0; i < len; i++) floatBuf[i] = view.getInt16(i * 2, true) / 32768.0;
-      const ab = webAudioCtx.createBuffer(1, len, 16000);
-      ab.getChannelData(0).set(floatBuf);
-      const src = webAudioCtx.createBufferSource();
-      src.buffer = ab;
-      src.connect(webAudioCtx.destination);
-      if (webNextAudioTime < now + 0.015) webNextAudioTime = now + 0.025;
-      src.start(webNextAudioTime);
-      webNextAudioTime += ab.duration;
-    } catch {}
-  }
   ws.addEventListener('open', () => {
     ws.send(JSON.stringify({ type: 'subscribe', roomId, userId: state.user?.id }));
+    webWsKeepalive = setInterval(() => {
+      if (state.ws && state.ws.readyState === 1) {
+        try { state.ws.send(JSON.stringify({ type: 'ping' })); } catch {}
+      }
+    }, 20000);
+  });
+  ws.addEventListener('close', () => {
+    if (webWsKeepalive) { clearInterval(webWsKeepalive); webWsKeepalive = null; }
+    if (state.activeRoom && state.activeRoom.id === roomId) {
+      webWsReconnect = setTimeout(() => {
+        if (state.activeRoom && state.activeRoom.id === roomId) connectRoomSocket(roomId);
+      }, 2000);
+    }
   });
   ws.addEventListener('message', async (ev) => {
     if (ev.data instanceof ArrayBuffer) {
       const u8 = new Uint8Array(ev.data);
       if (u8.length < 2) return;
-      if (u8[0] === 0x02 || u8[0] === 0x03) {
-        playWebPcm16(u8.subarray(1));
+      if (u8[0] === 0x02) {
+        playWebPcm16(u8.subarray(1), false);
+        return;
+      }
+      if (u8[0] === 0x03) {
+        playWebPcm16(u8.subarray(1), true);
+        return;
+      }
+      if (u8[0] === 0x04) {
+        const idLen = u8[1];
+        if (u8.length > 2 + idLen + 10) {
+          const remoteUid = new TextDecoder().decode(u8.subarray(2, 2 + idLen));
+          if (remoteUid && remoteUid !== state.user?.id) {
+            const url = URL.createObjectURL(new Blob([u8.subarray(2 + idLen)], { type: 'image/jpeg' }));
+            const prev = webRemoteCamFrames.get(remoteUid);
+            webRemoteCamFrames.set(remoteUid, url);
+            const img = document.getElementById('web-rcam-' + remoteUid);
+            if (img) {
+              img.src = url;
+              img.classList.remove('hidden');
+              if (prev) URL.revokeObjectURL(prev);
+            } else {
+              if (prev) URL.revokeObjectURL(prev);
+              renderActiveRoom();
+            }
+          }
+        }
         return;
       }
       let blob = null;
@@ -386,9 +447,17 @@ function connectRoomSocket(roomId) {
       return;
     }
     const msg = JSON.parse(ev.data);
+    if (msg.type === 'pong') return;
     if (msg.type === 'room_update' && msg.room) {
       state.activeRoom = msg.room;
       renderActiveRoom();
+    } else if (msg.type === 'admin_mute') {
+      const iAmAdmin = state.user && state.activeRoom && (state.activeRoom.adminId === state.user.id || (state.activeRoom.adminIds || []).includes(state.user.id));
+      const targeted = msg.targetUserId === state.user?.id || (msg.targetUserId === '*' && !iAmAdmin);
+      if (targeted && state.speaking) {
+        stopWebMic();
+        showToast(`🔇 Votre micro a été coupé par ${msg.actorName || 'l’administrateur'}.`);
+      }
     } else if (msg.type === 'screen_frame') {
       const img = $('mobile-screen-img');
       if (!msg.active) {
@@ -511,14 +580,30 @@ function renderActiveRoom() {
   for (const p of visible) {
     const tile = document.createElement('div');
     tile.className = `cam-tile ${p.speaking ? 'speaking' : ''}`;
-    if (state.user && p.id === state.user.id && state.cameraStream) {
+    const isMe = state.user && p.id === state.user.id;
+    const remoteCamUrl = !isMe ? webRemoteCamFrames.get(p.id) : null;
+    if (isMe && state.cameraStream) {
       const vid = document.createElement('video');
       vid.autoplay = true;
       vid.playsInline = true;
       vid.muted = true;
-      vid.style.cssText = 'width:100%;height:96px;object-fit:cover;border-radius:8px;margin-bottom:6px;background:#000;';
+      vid.style.cssText = 'width:116px;height:116px;object-fit:cover;object-position:center 22%;border-radius:12px;margin:0 auto 6px;display:block;background:#000;transform:scaleX(-1);';
       vid.srcObject = state.cameraStream;
       tile.appendChild(vid);
+    } else if (remoteCamUrl) {
+      const img = document.createElement('img');
+      img.id = 'web-rcam-' + p.id;
+      img.src = remoteCamUrl;
+      img.alt = p.name;
+      img.style.cssText = 'width:116px;height:116px;object-fit:cover;border-radius:12px;margin:0 auto 6px;display:block;background:#000;';
+      tile.appendChild(img);
+    } else if (!isMe) {
+      const img = document.createElement('img');
+      img.id = 'web-rcam-' + p.id;
+      img.className = 'hidden';
+      img.alt = p.name;
+      img.style.cssText = 'width:116px;height:116px;object-fit:cover;border-radius:12px;margin:0 auto 6px;display:block;background:#000;';
+      tile.appendChild(img);
     }
     const header = document.createElement('div');
     header.style.cssText = 'display:flex;justify-content:space-between;align-items:center';
@@ -634,7 +719,155 @@ function startStageLoop() {
   draw();
 }
 
+let webMicStream = null;
+let webMicCtx = null;
+let webMicSource = null;
+let webMicProc = null;
+let webMicZeroGain = null;
+let webCamRelayTimer = null;
+let webCamRelayVid = null;
+
+function stopWebMic() {
+  state.speaking = false;
+  try { if (webMicProc) webMicProc.disconnect(); } catch {}
+  try { if (webMicSource) webMicSource.disconnect(); } catch {}
+  try { if (webMicZeroGain) webMicZeroGain.disconnect(); } catch {}
+  try { if (webMicCtx) webMicCtx.close(); } catch {}
+  if (webMicStream) {
+    webMicStream.getTracks().forEach((t) => t.stop());
+    webMicStream = null;
+  }
+  webMicProc = null;
+  webMicSource = null;
+  webMicZeroGain = null;
+  webMicCtx = null;
+  const btn = $('btn-speak');
+  if (btn) btn.textContent = '🎙️ Activer le Micro';
+  const st = $('web-mic-status');
+  if (st) st.classList.add('hidden');
+  if (state.ws && state.ws.readyState === 1 && state.activeRoom && state.user) {
+    state.ws.send(JSON.stringify({ type: 'speaking', roomId: state.activeRoom.id, userId: state.user.id, speaking: false }));
+  }
+}
+
+async function startWebMic() {
+  unlockWebAudio();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showToast('Microphone non pris en charge (utilisez HTTPS sur Chrome/Safari/Firefox).');
+    return false;
+  }
+  try {
+    webMicStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false
+    });
+    const AC = window.AudioContext || window.webkitAudioContext;
+    webMicCtx = new AC();
+    if (webMicCtx.state === 'suspended') await webMicCtx.resume();
+    webMicSource = webMicCtx.createMediaStreamSource(webMicStream);
+    webMicProc = webMicCtx.createScriptProcessor(2048, 1, 1);
+    webMicZeroGain = webMicCtx.createGain();
+    webMicZeroGain.gain.value = 0;
+
+    const inRate = webMicCtx.sampleRate || 48000;
+    const outRate = 16000;
+    const ratio = inRate / outRate;
+    const barEl = $('web-mic-bar');
+
+    webMicProc.onaudioprocess = (ev) => {
+      if (!state.speaking) return;
+      const input = ev.inputBuffer.getChannelData(0);
+      let sum = 0;
+      for (let i = 0; i < input.length; i += 8) sum += input[i] * input[i];
+      const rms = Math.sqrt(sum / (input.length / 8));
+      const pct = Math.min(100, Math.max(8, Math.round(rms * 380)));
+      if (barEl) barEl.style.width = pct + '%';
+
+      if (!state.ws || state.ws.readyState !== 1 || state.ws.bufferedAmount > 48 * 1024) return;
+      const outLen = Math.max(1, Math.floor(input.length / ratio));
+      const packet = new Uint8Array(1 + outLen * 2);
+      packet[0] = 0x03; // Live microphone PCM16 voice
+      const dv = new DataView(packet.buffer);
+      for (let i = 0; i < outLen; i++) {
+        const idx = Math.min(input.length - 1, Math.floor(i * ratio));
+        const s = Math.max(-1, Math.min(1, input[idx]));
+        dv.setInt16(1 + i * 2, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+      }
+      try { state.ws.send(packet.buffer); } catch {}
+    };
+
+    webMicSource.connect(webMicProc);
+    webMicProc.connect(webMicZeroGain);
+    webMicZeroGain.connect(webMicCtx.destination);
+    state.speaking = true;
+
+    const btn = $('btn-speak');
+    if (btn) btn.textContent = '🔇 Couper le Micro';
+    const st = $('web-mic-status');
+    if (st) st.classList.remove('hidden');
+    if (state.ws && state.ws.readyState === 1 && state.activeRoom && state.user) {
+      state.ws.send(JSON.stringify({ type: 'speaking', roomId: state.activeRoom.id, userId: state.user.id, speaking: true }));
+    }
+    showToast('🎙️ Micro activé en direct ! Tout le monde dans la room vous entend.');
+    return true;
+  } catch (err) {
+    stopWebMic();
+    showToast('Autorisez le microphone dans votre navigateur pour parler dans la room.');
+    return false;
+  }
+}
+
+function stopWebCamRelay() {
+  if (webCamRelayTimer) { clearInterval(webCamRelayTimer); webCamRelayTimer = null; }
+  if (webCamRelayVid) { try { webCamRelayVid.srcObject = null; } catch {} webCamRelayVid = null; }
+}
+
+function startWebCamRelay(stream) {
+  stopWebCamRelay();
+  if (!stream || !stream.getVideoTracks().length) return;
+  const vid = document.createElement('video');
+  vid.muted = true;
+  vid.playsInline = true;
+  vid.autoplay = true;
+  vid.srcObject = new MediaStream(stream.getVideoTracks());
+  vid.play().catch(() => {});
+  webCamRelayVid = vid;
+  const canvas = document.createElement('canvas');
+  canvas.width = 160;
+  canvas.height = 160;
+  const ctx2d = canvas.getContext('2d');
+  const enc = new TextEncoder();
+  webCamRelayTimer = setInterval(() => {
+    if (!state.cameraStream || !state.ws || state.ws.readyState !== 1 || !state.user?.id) return;
+    if (state.ws.bufferedAmount > 96 * 1024) return;
+    const vw = vid.videoWidth;
+    const vh = vid.videoHeight;
+    if (!vw || !vh) return;
+    const side = Math.min(vw, vh);
+    const sx = Math.floor((vw - side) / 2);
+    const sy = Math.floor((vh - side) * 0.25);
+    ctx2d.save();
+    ctx2d.translate(160, 0);
+    ctx2d.scale(-1, 1);
+    ctx2d.drawImage(vid, sx, sy, side, side, 0, 0, 160, 160);
+    ctx2d.restore();
+    canvas.toBlob((blob) => {
+      if (!blob || !state.cameraStream || !state.ws || state.ws.readyState !== 1) return;
+      blob.arrayBuffer().then((ab) => {
+        const idBytes = enc.encode(String(state.user.id).slice(0, 64));
+        const out = new Uint8Array(2 + idBytes.length + ab.byteLength);
+        out[0] = 0x04;
+        out[1] = idBytes.length;
+        out.set(idBytes, 2);
+        out.set(new Uint8Array(ab), 2 + idBytes.length);
+        try { state.ws.send(out.buffer); } catch {}
+      }).catch(() => {});
+    }, 'image/jpeg', 0.55);
+  }, 350);
+}
+
 function stopLocalCamera() {
+  stopWebCamRelay();
   if (state.cameraStream) {
     state.cameraStream.getTracks().forEach((t) => t.stop());
     state.cameraStream = null;
@@ -643,21 +876,26 @@ function stopLocalCamera() {
   if (btn) btn.textContent = '📷 Activer la caméra';
 }
 
-async function startLocalCamera(withAudio = true) {
+async function startLocalCamera() {
+  unlockWebAudio();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     showToast('Caméra non prise en charge sur ce navigateur.');
     return false;
   }
   try {
     if (!state.cameraStream) {
-      state.cameraStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: withAudio });
+      state.cameraStream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 360 }, height: { ideal: 360 }, aspectRatio: { ideal: 1 } },
+        audio: false
+      });
     }
+    startWebCamRelay(state.cameraStream);
     const btn = $('btn-toggle-camera');
     if (btn) btn.textContent = '📷 Couper la caméra';
     renderActiveRoom();
     return true;
   } catch {
-    showToast('Autorisez l’accès à la caméra et au microphone.');
+    showToast('Autorisez l’accès à la caméra dans votre navigateur.');
     return false;
   }
 }
@@ -668,16 +906,25 @@ async function toggleCamera() {
     renderActiveRoom();
     showToast('Caméra désactivée.');
   } else {
-    const ok = await startLocalCamera(true);
-    if (ok) showToast('Caméra activée en direct dans la room !');
+    const ok = await startLocalCamera();
+    if (ok) showToast('📷 Caméra carrée activée en direct dans la room !');
   }
 }
 
 const _origLeaveRoom = leaveRoom;
 leaveRoom = function (notice) {
+  if (webWsKeepalive) { clearInterval(webWsKeepalive); webWsKeepalive = null; }
+  if (webWsReconnect) { clearTimeout(webWsReconnect); webWsReconnect = null; }
+  stopWebMic();
   stopLocalCamera();
+  for (const url of webRemoteCamFrames.values()) { try { URL.revokeObjectURL(url); } catch {} }
+  webRemoteCamFrames.clear();
   _origLeaveRoom(notice);
 };
+
+// Unlock Web Audio on first user interaction anywhere on the page
+document.addEventListener('click', unlockWebAudio, { passive: true });
+document.addEventListener('touchstart', unlockWebAudio, { passive: true });
 
 // Event wiring
 $('btn-home').addEventListener('click', () => state.activeRoom && leaveRoom());
@@ -821,21 +1068,24 @@ $('btn-copy-code').addEventListener('click', () => {
 $('btn-share-screen').addEventListener('click', startScreenShare);
 $('btn-toggle-camera').addEventListener('click', toggleCamera);
 
+const btnWebSound = $('btn-web-sound');
+if (btnWebSound) {
+  btnWebSound.addEventListener('click', () => {
+    unlockWebAudio();
+    webSoundEnabled = !webSoundEnabled;
+    btnWebSound.textContent = webSoundEnabled ? '🔊 Son ON' : '🔇 Son OFF';
+    showToast(webSoundEnabled ? '🔊 Son de la room activé.' : '🔇 Son coupé.');
+  });
+}
+
 $('btn-speak').addEventListener('click', async () => {
-  if (!state.ws || !state.activeRoom) return;
-  state.speaking = !state.speaking;
-  if (state.speaking && !state.cameraStream) {
-    await startLocalCamera(true);
+  if (!state.activeRoom) return;
+  if (state.speaking) {
+    stopWebMic();
+    showToast('Micro coupé.');
+  } else {
+    await startWebMic();
   }
-  $('btn-speak').textContent = state.speaking
-    ? '🔇 Arrêter de parler (Caméra active)'
-    : '🎙️ Prendre la parole (Micro → Caméra auto)';
-  state.ws.send(JSON.stringify({
-    type: 'speaking',
-    roomId: state.activeRoom.id,
-    userId: state.user.id,
-    speaking: state.speaking
-  }));
 });
 
 $('btn-play-pause').addEventListener('click', () => {
