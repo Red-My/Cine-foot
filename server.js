@@ -301,6 +301,65 @@ function canUserSpeak(room, userId) {
   return Boolean(p && p.micAllowed);
 }
 
+function normalizeAgeRestriction(v) {
+  if (v === '18+' || v === '+18') return '18+';
+  if (v === '-18' || v === 'under18') return '-18';
+  return 'all';
+}
+
+function normalizeAge(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  const age = Math.floor(n);
+  if (age < 5 || age > 120) return null;
+  return age;
+}
+
+function formatAgeBadge(rule) {
+  if (rule === '18+') return '🔞 +18 ans';
+  if (rule === '-18') return '🧒 -18 ans';
+  return '🌍 Tous âges';
+}
+
+function checkRoomAgeAccess(room, user, providedAge) {
+  const rule = normalizeAgeRestriction(room && room.ageRestriction);
+  if (rule === 'all') return { ok: true };
+  if (user && isRoomAdmin(room, user.id)) return { ok: true };
+  const cleanProvided = normalizeAge(providedAge);
+  if (cleanProvided !== null && user) {
+    user.age = cleanProvided;
+  }
+  const age = cleanProvided !== null ? cleanProvided : (user ? normalizeAge(user.age) : null);
+  if (age === null) {
+    return {
+      ok: false,
+      code: 'AGE_REQUIRED',
+      ageRestriction: rule,
+      error: rule === '18+'
+        ? '🔞 Cette room est réservée aux +18 ans. Indiquez votre âge pour entrer.'
+        : '🧒 Cette room est réservée aux moins de 18 ans (-18). Indiquez votre âge pour entrer.'
+    };
+  }
+  if (rule === '18+' && age < 18) {
+    return {
+      ok: false,
+      code: 'AGE_RESTRICTED',
+      ageRestriction: rule,
+      error: `🔞 Accès refusé (${age} ans) : cette room est réservée uniquement aux +18 ans.`
+    };
+  }
+  if (rule === '-18' && age >= 18) {
+    return {
+      ok: false,
+      code: 'AGE_RESTRICTED',
+      ageRestriction: rule,
+      error: `🧒 Accès refusé (${age} ans) : cette room est réservée uniquement aux moins de 18 ans (-18).`
+    };
+  }
+  return { ok: true, age };
+}
+
 function serializeRoom(room, includePrivateDetails = false, requesterId = null) {
   ensureRoomAdminMeta(room);
   const content = CATALOG.find((c) => c.id === room.contentId) || CATALOG[0];
@@ -311,12 +370,14 @@ function serializeRoom(room, includePrivateDetails = false, requesterId = null) 
     id: aid,
     name: getActorName(room, aid, aid === room.adminId ? room.adminName : 'Admin')
   }));
+  const ageRestriction = normalizeAgeRestriction(room.ageRestriction);
   return {
     id: room.id,
     name: room.name,
     contentId: room.contentId,
     content,
     visibility: room.visibility,
+    ageRestriction,
     requiresCode: room.visibility === 'private',
     isLive: true,
     screenSharing: Boolean(room.screenSharerId),
@@ -365,10 +426,15 @@ app.get('/api/bootstrap', (req, res) => {
 
 app.get('/api/lives', (req, res) => {
   const q = String(req.query.q || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const ageFilter = req.query.age ? normalizeAgeRestriction(req.query.age) : null;
   let rooms = state.rooms.map((r) => serializeRoom(r, false));
+  if (ageFilter && req.query.age !== 'any') {
+    rooms = rooms.filter((r) => r.ageRestriction === ageFilter);
+  }
   if (q) {
     rooms = rooms.filter((r) => {
-      const hay = `${r.name} ${r.adminName} ${r.adminPlatform} ${r.content ? r.content.title : ''}`
+      const ageLabel = r.ageRestriction === '18+' ? '+18 18+ majeur adulte' : r.ageRestriction === '-18' ? '-18 mineur jeune enfant' : 'tous ages';
+      const hay = `${r.name} ${r.adminName} ${r.adminPlatform} ${ageLabel} ${r.content ? r.content.title : ''}`
         .toLowerCase()
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '');
@@ -379,7 +445,7 @@ app.get('/api/lives', (req, res) => {
 });
 
 app.post('/api/users', (req, res) => {
-  const { name, email, platforms } = req.body || {};
+  const { name, email, platforms, age } = req.body || {};
   const cleanName = String(name || '').trim().slice(0, 40);
   const cleanEmail = String(email || '').trim().toLowerCase().slice(0, 80);
   if (!cleanName || !cleanEmail) {
@@ -390,14 +456,17 @@ app.post('/api/users', (req, res) => {
   const cleanPlatforms = Array.isArray(platforms)
     ? platforms.filter((p) => validPlatforms.includes(p))
     : [];
+  const cleanAge = normalizeAge(age);
   if (existing) {
     existing.name = cleanName;
     existing.platforms = cleanPlatforms;
+    if (cleanAge !== null) existing.age = cleanAge;
   } else {
     existing = {
       id: 'u-' + crypto.randomBytes(4).toString('hex'),
       name: cleanName,
       email: cleanEmail,
+      age: cleanAge,
       platforms: cleanPlatforms
     };
     state.users.push(existing);
@@ -407,21 +476,25 @@ app.post('/api/users', (req, res) => {
 });
 
 app.post('/api/rooms', (req, res) => {
-  const { name, contentId, visibility, userId, mode, adminCode } = req.body || {};
+  const { name, contentId, visibility, userId, mode, adminCode, ageRestriction, userAge } = req.body || {};
   const user = state.users.find((u) => u.id === userId);
   if (!user) {
     return res.status(401).json({ error: 'Un compte cine-supporteurs est requis.' });
   }
+  const cleanUserAge = normalizeAge(userAge);
+  if (cleanUserAge !== null) user.age = cleanUserAge;
   const content = CATALOG.find((c) => c.id === contentId) || CATALOG[0];
   if (!user.platforms.includes(content.platform)) {
     user.platforms.push(content.platform);
   }
   const cleanAdminCode = String(adminCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12) || generateAdminCode();
+  const cleanAgeRule = normalizeAgeRestriction(ageRestriction);
   const room = {
     id: 'room-' + crypto.randomBytes(4).toString('hex'),
     name: String(name || `${content.title}`).trim().slice(0, 70),
     contentId: content.id,
     visibility: visibility === 'private' ? 'private' : 'public',
+    ageRestriction: cleanAgeRule,
     inviteCode: generateInviteCode(),
     adminCode: cleanAdminCode,
     adminId: user.id,
@@ -433,7 +506,7 @@ app.post('/api/rooms', (req, res) => {
     createdAt: Date.now(),
     playback: { playing: true, currentTime: 0, duration: content.durationSec, updatedAt: Date.now() },
     participants: [
-      { id: user.id, name: user.name, role: 'admin', speaking: false, cameraOn: true, micOn: true }
+      { id: user.id, name: user.name, role: 'admin', speaking: false, cameraOn: true, micOn: true, micAllowed: true, micRequested: false }
     ],
     kickedUserIds: [],
     messages: [
@@ -441,7 +514,7 @@ app.post('/api/rooms', (req, res) => {
         id: 'm-' + Date.now(),
         userId: 'system',
         userName: 'Système',
-        text: `Room créée par ${user.name} (${content.platform}). Destruction automatique à la fin du programme.`,
+        text: `Room créée par ${user.name} (${content.platform} • ${formatAgeBadge(cleanAgeRule)}). Destruction automatique à la fin du programme.`,
         ts: Date.now()
       }
     ]
@@ -452,7 +525,7 @@ app.post('/api/rooms', (req, res) => {
 });
 
 app.post('/api/rooms/join-by-code', (req, res) => {
-  const { inviteCode, userId } = req.body || {};
+  const { inviteCode, userId, userAge } = req.body || {};
   const user = state.users.find((u) => u.id === userId);
   if (!user) return res.status(401).json({ error: 'Compte cine-supporteurs requis.' });
   const code = String(inviteCode || '').trim().toUpperCase();
@@ -474,6 +547,18 @@ app.post('/api/rooms/join-by-code', (req, res) => {
   if (claimedAsAdmin && !room.adminIds.includes(user.id)) {
     room.adminIds.push(user.id);
   }
+  if (!claimedAsAdmin) {
+    const ageCheck = checkRoomAgeAccess(room, user, userAge);
+    if (!ageCheck.ok) {
+      return res.status(403).json({
+        error: ageCheck.error,
+        code: ageCheck.code,
+        ageRestriction: ageCheck.ageRestriction,
+        roomId: room.id,
+        roomName: room.name
+      });
+    }
+  }
   const existing = room.participants.find((p) => p.id === user.id);
   if (!existing) {
     room.participants.push({
@@ -482,7 +567,9 @@ app.post('/api/rooms/join-by-code', (req, res) => {
       role: isRoomAdmin(room, user.id) ? 'admin' : 'member',
       speaking: false,
       cameraOn: false,
-      micOn: true
+      micOn: false,
+      micAllowed: isRoomAdmin(room, user.id),
+      micRequested: false
     });
     if (claimedAsAdmin) {
       room.messages.push({
@@ -497,6 +584,7 @@ app.post('/api/rooms/join-by-code', (req, res) => {
     broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
   } else if (claimedAsAdmin && existing.role !== 'admin') {
     existing.role = 'admin';
+    existing.micAllowed = true;
     persist();
     broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
   }
@@ -504,7 +592,7 @@ app.post('/api/rooms/join-by-code', (req, res) => {
 });
 
 app.post('/api/rooms/:roomId/join', (req, res) => {
-  const { userId, inviteCode } = req.body || {};
+  const { userId, inviteCode, userAge } = req.body || {};
   const user = state.users.find((u) => u.id === userId);
   if (!user) return res.status(401).json({ error: 'Compte cine-supporteurs requis.' });
   const room = state.rooms.find((r) => r.id === req.params.roomId);
@@ -523,6 +611,18 @@ app.post('/api/rooms/:roomId/join', (req, res) => {
       return res.status(403).json({ error: 'Code d’invitation obligatoire pour une room privée.' });
     }
   }
+  if (!claimedAsAdmin) {
+    const ageCheck = checkRoomAgeAccess(room, user, userAge);
+    if (!ageCheck.ok) {
+      return res.status(403).json({
+        error: ageCheck.error,
+        code: ageCheck.code,
+        ageRestriction: ageCheck.ageRestriction,
+        roomId: room.id,
+        roomName: room.name
+      });
+    }
+  }
   const existing = room.participants.find((p) => p.id === user.id);
   if (!existing) {
     room.participants.push({
@@ -531,12 +631,15 @@ app.post('/api/rooms/:roomId/join', (req, res) => {
       role: isRoomAdmin(room, user.id) ? 'admin' : 'member',
       speaking: false,
       cameraOn: false,
-      micOn: true
+      micOn: false,
+      micAllowed: isRoomAdmin(room, user.id),
+      micRequested: false
     });
     persist();
     broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
   } else if (claimedAsAdmin && existing.role !== 'admin') {
     existing.role = 'admin';
+    existing.micAllowed = true;
     persist();
     broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
   }
@@ -714,6 +817,17 @@ app.post('/api/rooms/:roomId/admin-action', (req, res) => {
       userId: 'system',
       userName: 'Administration',
       text: `⭐ ${actorName} (Admin) a nommé ${p.name} Administrateur !`,
+      ts: Date.now()
+    });
+  } else if (action === 'set_age_restriction') {
+    const nextRule = normalizeAgeRestriction(req.body.ageRestriction);
+    room.ageRestriction = nextRule;
+    recordAdminLog(room, adminId, actorName, 'set_age_restriction', `a réglé la limite d’âge sur ${formatAgeBadge(nextRule)}`);
+    room.messages.push({
+      id: 'm-' + Date.now(),
+      userId: 'system',
+      userName: 'Administration',
+      text: `🛡️ ${actorName} (Admin) a changé l’accès de la room : ${formatAgeBadge(nextRule)}.`,
       ts: Date.now()
     });
   } else {
@@ -915,11 +1029,22 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'subscribe' && msg.roomId) {
+      const room = state.rooms.find((r) => r.id === msg.roomId);
+      if (room && normalizeAgeRestriction(room.ageRestriction) !== 'all') {
+        const alreadyIn = msg.userId && room.participants.some((p) => p.id === msg.userId);
+        if (!alreadyIn && !isRoomAdmin(room, msg.userId)) {
+          const user = state.users.find((u) => u.id === msg.userId);
+          const check = checkRoomAgeAccess(room, user, msg.userAge);
+          if (!check.ok) {
+            ws.send(JSON.stringify({ type: 'age_rejected', roomId: room.id, error: check.error, ageRestriction: check.ageRestriction }));
+            return;
+          }
+        }
+      }
       joinedRoomId = msg.roomId;
       ws.userId = msg.userId || null;
       if (!roomSockets.has(joinedRoomId)) roomSockets.set(joinedRoomId, new Set());
       roomSockets.get(joinedRoomId).add(ws);
-      const room = state.rooms.find((r) => r.id === joinedRoomId);
       if (room) {
         ws.send(JSON.stringify({ type: 'room_update', room: serializeRoom(room, true, ws.userId) }));
         if (ws.userId) {

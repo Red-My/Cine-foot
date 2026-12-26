@@ -134,15 +134,40 @@ function renderCatalog() {
   }
 }
 
+function formatWebAgeBadge(rule) {
+  if (rule === '18+') return '<span class="badge" style="background:rgba(239,68,68,0.22);color:#fca5a5;border:1px solid rgba(239,68,68,0.5);">🔞 +18</span>';
+  if (rule === '-18') return '<span class="badge" style="background:rgba(56,189,248,0.2);color:#7dd3fc;border:1px solid rgba(56,189,248,0.45);">🧒 -18</span>';
+  return '<span class="badge">🌍 Tous âges</span>';
+}
+
+let pendingWebAgeRetry = null;
+
+function openWebAgeModal(ageRestriction, roomName, retryFn) {
+  pendingWebAgeRetry = typeof retryFn === 'function' ? retryFn : null;
+  const dlg = $('modal-age-verify');
+  if (!dlg) return;
+  $('web-age-title').textContent = ageRestriction === '18+' ? '🔞 Vérification +18 ans' : '🧒 Vérification -18 ans';
+  $('web-age-sub').textContent = ageRestriction === '18+'
+    ? `La room « ${roomName || 'Live'} » est réservée aux personnes de 18 ans et plus (+18). Indiquez votre âge :`
+    : `La room « ${roomName || 'Live'} » est réservée aux moins de 18 ans (-18). Indiquez votre âge :`;
+  $('web-age-input').value = state.user && state.user.age != null ? String(state.user.age) : '';
+  $('web-age-error').classList.add('hidden');
+  dlg.showModal();
+}
+
 function renderPublicRooms() {
   const grid = $('public-rooms-grid');
   grid.innerHTML = '';
   const q = normText(state.livesQuery);
   const list = state.rooms.filter((r) => {
+    const rule = r.ageRestriction || 'all';
     if (state.livesFilter === 'public' && r.visibility === 'private') return false;
     if (state.livesFilter === 'private' && r.visibility !== 'private') return false;
+    if (state.livesFilter === '18+' && rule !== '18+') return false;
+    if (state.livesFilter === '-18' && rule !== '-18') return false;
     if (q) {
-      const hay = normText(`${r.name} ${r.adminName} ${r.adminPlatform} ${r.content ? r.content.title : ''}`);
+      const ageKw = rule === '18+' ? '+18 18+ majeur adulte' : rule === '-18' ? '-18 mineur jeune' : 'tous ages';
+      const hay = normText(`${r.name} ${r.adminName} ${r.adminPlatform} ${ageKw} ${r.content ? r.content.title : ''}`);
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -161,6 +186,7 @@ function renderPublicRooms() {
       <div>
         <div class="card-meta">
           <span class="badge">${isPriv ? '🔒 Privé (Code requis)' : '🌐 Public (Libre)'}</span>
+          ${formatWebAgeBadge(room.ageRestriction)}
           <span class="badge badge-platform">${room.adminPlatform}</span>
           ${room.screenSharing ? '<span class="badge">📺 Écran en direct</span>' : ''}
         </div>
@@ -191,7 +217,7 @@ function renderAdBanner(el, ad) {
 
 async function joinPublicRoom(roomId, inviteCode) {
   await ensureUser();
-  const body = { userId: state.user.id };
+  const body = { userId: state.user.id, userAge: state.user.age };
   if (inviteCode) body.inviteCode = inviteCode;
   const res = await fetch(`/api/rooms/${roomId}/join`, {
     method: 'POST',
@@ -199,7 +225,13 @@ async function joinPublicRoom(roomId, inviteCode) {
     body: JSON.stringify(body)
   });
   const data = await res.json();
-  if (!res.ok) return showToast(data.error || 'Impossible de rejoindre le Live.');
+  if (!res.ok) {
+    if (data.code === 'AGE_REQUIRED') {
+      openWebAgeModal(data.ageRestriction, data.roomName, () => joinPublicRoom(roomId, inviteCode));
+      return;
+    }
+    return showToast(data.error || 'Impossible de rejoindre le Live.');
+  }
   enterRoom(data.room);
 }
 
@@ -621,6 +653,16 @@ function renderActiveRoom() {
   updateWebMicButton();
   $('room-title').textContent = room.name;
   $('room-visibility-badge').textContent = room.visibility === 'private' ? 'Privée (Invitation)' : 'Publique';
+  const ageEl = $('room-age-badge');
+  if (ageEl) {
+    const rule = room.ageRestriction || 'all';
+    ageEl.textContent = rule === '18+' ? '🔞 +18 ans' : rule === '-18' ? '🧒 -18 ans' : '🌍 Tous âges';
+    ageEl.style.cssText = rule === '18+'
+      ? 'background:rgba(239,68,68,0.22);color:#fca5a5;border:1px solid rgba(239,68,68,0.5);'
+      : rule === '-18'
+        ? 'background:rgba(56,189,248,0.2);color:#7dd3fc;border:1px solid rgba(56,189,248,0.45);'
+        : '';
+  }
   $('room-platform-badge').textContent = room.adminPlatform;
   $('room-mode-badge').textContent = `Mode : ${room.mode}`;
   $('room-code-display').textContent = room.inviteCode || '—';
@@ -1098,14 +1140,23 @@ document.querySelectorAll('[data-close]').forEach((btn) => {
   btn.addEventListener('click', () => btn.closest('dialog').close());
 });
 
-$('btn-open-account').addEventListener('click', () => $('modal-account').showModal());
+$('btn-open-account').addEventListener('click', () => {
+  if (state.user) {
+    $('acc-name').value = state.user.name || '';
+    $('acc-email').value = state.user.email || '';
+    if ($('acc-age')) $('acc-age').value = state.user.age != null ? String(state.user.age) : '';
+  }
+  $('modal-account').showModal();
+});
 $('form-account').addEventListener('submit', async (e) => {
   e.preventDefault();
   const platforms = [...document.querySelectorAll('input[name="platform"]:checked')].map((el) => el.value);
+  const rawAge = $('acc-age') ? $('acc-age').value.trim() : '';
+  const age = rawAge ? Math.floor(Number(rawAge)) : null;
   const res = await fetch('/api/users', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: $('acc-name').value, email: $('acc-email').value, platforms })
+    body: JSON.stringify({ name: $('acc-name').value, email: $('acc-email').value, age, platforms })
   });
   const data = await res.json();
   if (res.ok) {
@@ -1113,7 +1164,7 @@ $('form-account').addEventListener('submit', async (e) => {
     localStorage.setItem('cs_user', JSON.stringify(state.user));
     updateAccountButton();
     $('modal-account').close();
-    showToast('Compte mis à jour.');
+    showToast('Compte et âge mis à jour.');
   }
 });
 
@@ -1124,6 +1175,7 @@ $('btn-create-room').addEventListener('click', () => {
 $('form-create-room').addEventListener('submit', async (e) => {
   e.preventDefault();
   await ensureUser();
+  const ageRestriction = $('create-age') ? $('create-age').value : 'all';
   const res = await fetch('/api/rooms', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1131,8 +1183,10 @@ $('form-create-room').addEventListener('submit', async (e) => {
       name: $('create-name').value,
       contentId: $('create-content').value,
       visibility: $('create-visibility').value,
+      ageRestriction,
       mode: $('create-mode').value,
-      userId: state.user.id
+      userId: state.user.id,
+      userAge: state.user.age
     })
   });
   const data = await res.json();
@@ -1161,28 +1215,74 @@ const openPrivateModal = (room) => {
 $('btn-join-private').addEventListener('click', () => openPrivateModal(null));
 $('btn-join-private-hero').addEventListener('click', () => openPrivateModal(null));
 
-$('form-private').addEventListener('submit', async (e) => {
-  e.preventDefault();
+async function submitWebPrivateJoin(roomId, code) {
   await ensureUser();
-  const code = $('private-code-input').value.trim().toUpperCase();
-  const url = state.pendingPrivateRoomId
-    ? `/api/rooms/${state.pendingPrivateRoomId}/join`
-    : '/api/rooms/join-by-code';
+  const url = roomId ? `/api/rooms/${roomId}/join` : '/api/rooms/join-by-code';
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ inviteCode: code, userId: state.user.id })
+    body: JSON.stringify({ inviteCode: code, userId: state.user.id, userAge: state.user.age })
   });
   const data = await res.json();
   if (!res.ok) {
-    $('private-error').textContent = data.error;
-    $('private-error').classList.remove('hidden');
+    if (data.code === 'AGE_REQUIRED') {
+      $('modal-private').close();
+      openWebAgeModal(data.ageRestriction, data.roomName, () => submitWebPrivateJoin(roomId, code));
+      return;
+    }
+    if ($('modal-private').open) {
+      $('private-error').textContent = data.error;
+      $('private-error').classList.remove('hidden');
+    } else {
+      showToast(data.error || 'Accès refusé.');
+    }
     return;
   }
   state.pendingPrivateRoomId = null;
-  $('modal-private').close();
+  if ($('modal-private').open) $('modal-private').close();
   enterRoom(data.room);
+}
+
+$('form-private').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const code = $('private-code-input').value.trim().toUpperCase();
+  await submitWebPrivateJoin(state.pendingPrivateRoomId, code);
 });
+
+const formAgeVerify = $('form-age-verify');
+if (formAgeVerify) {
+  formAgeVerify.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const n = Math.floor(Number($('web-age-input').value));
+    if (!Number.isFinite(n) || n < 5 || n > 120) {
+      $('web-age-error').textContent = 'Indiquez un âge valide (entre 5 et 120 ans).';
+      $('web-age-error').classList.remove('hidden');
+      return;
+    }
+    await ensureUser();
+    const res = await fetch('/api/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: state.user.name,
+        email: state.user.email,
+        age: n,
+        platforms: state.user.platforms || []
+      })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      state.user = data.user;
+      localStorage.setItem('cs_user', JSON.stringify(state.user));
+    } else {
+      state.user.age = n;
+    }
+    $('modal-age-verify').close();
+    const retry = pendingWebAgeRetry;
+    pendingWebAgeRetry = null;
+    if (retry) await retry();
+  });
+}
 
 $('btn-copy-code').addEventListener('click', () => {
   if (!state.activeRoom?.inviteCode) return;
