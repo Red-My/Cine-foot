@@ -572,7 +572,9 @@ function connectRoomSocket(roomId) {
         if (pf) pf.classList.remove('stream-mode');
         const img = $('mobile-screen-img');
         img.src = url;
-        img.style.aspectRatio = (loader.naturalWidth > loader.naturalHeight)
+        const isPortraitShare = loader.naturalHeight > loader.naturalWidth;
+        img.classList.toggle('portrait-web', isPortraitShare);
+        img.style.aspectRatio = (!isPortraitShare && loader.naturalWidth > 0 && loader.naturalHeight > 0)
           ? (loader.naturalWidth + ' / ' + loader.naturalHeight)
           : '';
         img.classList.remove('hidden');
