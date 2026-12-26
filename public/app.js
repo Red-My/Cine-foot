@@ -119,6 +119,8 @@ function renderCatalog() {
       <button class="btn btn-primary btn-sm" data-create-for="${item.id}">Créer une room pour ce ${item.type === 'match' ? 'match' : 'film'}</button>
     `;
     card.querySelector('button').addEventListener('click', () => {
+      state.selectedCatalogId = item.id;
+      state.selectedCatalogTitle = item.title;
       $('create-content').value = item.title;
       $('create-name').value = `Salon ${item.title.split('—')[0].trim()}`;
       $('create-error').classList.add('hidden');
@@ -244,6 +246,61 @@ function enterRoom(room) {
 
 let webHudTimer = null;
 let webLiveTvActive = false;
+let webActiveStreamKey = '';
+let webActiveStreamMedia = null;
+
+function postWebStreamMsg(payload) {
+  const f = $('web-stream-frame');
+  if (f && f.contentWindow && !f.classList.contains('hidden')) {
+    try { f.contentWindow.postMessage(payload, '*'); } catch {}
+  }
+}
+
+function buildWebEmbedUrl(sm) {
+  if (!sm || !sm.embedUrl) return '';
+  const t = sm.currentTime && sm.currentTime > 2 ? '&t=' + Math.floor(sm.currentTime) : '';
+  return `/embed-player.html?kind=${encodeURIComponent(sm.kind || 'embed')}&src=${encodeURIComponent(sm.embedUrl)}${t}`;
+}
+
+function renderWebStream(sm, force) {
+  webActiveStreamMedia = sm || null;
+  const f = $('web-stream-frame');
+  const frame = document.querySelector('.player-frame');
+  if (!f || !frame) return;
+  const screenActive = Boolean(state.screenStream) || !$('mobile-screen-img').classList.contains('hidden');
+  if (!force && screenActive) return;
+
+  if (sm && sm.embedUrl) {
+    const key = (sm.kind || 'embed') + '|' + sm.embedUrl;
+    f.classList.remove('hidden');
+    $('stage-canvas').classList.add('hidden');
+    $('screen-video').classList.add('hidden');
+    $('mobile-screen-img').classList.add('hidden');
+    frame.classList.add('stream-mode');
+    $('live-pill').textContent = `● STREAM HD • ${(sm.title || 'LIVE').toUpperCase()}`;
+    if (key !== webActiveStreamKey) {
+      f.src = buildWebEmbedUrl(sm);
+      webActiveStreamKey = key;
+    }
+    setWebLiveTv(true);
+    setTimeout(() => {
+      postWebStreamMsg({ type: 'fit', mode: webStageFitMode });
+      postWebStreamMsg({ type: 'muted', muted: !webSoundEnabled });
+    }, 350);
+  } else {
+    if (webActiveStreamKey || !f.classList.contains('hidden')) {
+      f.src = 'about:blank';
+      f.classList.add('hidden');
+      webActiveStreamKey = '';
+    }
+    frame.classList.remove('stream-mode');
+    if (!screenActive) {
+      $('stage-canvas').classList.remove('hidden');
+      $('live-pill').textContent = 'EN DIRECT • SYNC';
+      setWebLiveTv(false);
+    }
+  }
+}
 
 function setWebLiveTv(active) {
   const frame = document.querySelector('.player-frame');
@@ -285,10 +342,14 @@ function stopScreenShare(notify = true) {
   vid.srcObject = null;
   vid.style.aspectRatio = '';
   vid.classList.add('hidden');
-  $('stage-canvas').classList.remove('hidden');
   $('btn-share-screen').textContent = '📺 Partager l’écran';
-  $('live-pill').textContent = 'EN DIRECT • SYNC';
-  setWebLiveTv(false);
+  if (webActiveStreamMedia) {
+    renderWebStream(webActiveStreamMedia, true);
+  } else {
+    $('stage-canvas').classList.remove('hidden');
+    $('live-pill').textContent = 'EN DIRECT • SYNC';
+    setWebLiveTv(false);
+  }
   if (notify && state.ws && state.activeRoom && state.user) {
     state.ws.send(JSON.stringify({
       type: 'screen_share_state',
@@ -300,6 +361,10 @@ function stopScreenShare(notify = true) {
 }
 
 function showSharedStream(stream, label) {
+  const f = $('web-stream-frame');
+  if (f) f.classList.add('hidden');
+  const frame = document.querySelector('.player-frame');
+  if (frame) frame.classList.remove('stream-mode');
   const vid = $('screen-video');
   vid.srcObject = stream;
   vid.classList.remove('hidden');
@@ -501,6 +566,10 @@ function connectRoomSocket(roomId) {
       const url = URL.createObjectURL(blob);
       const loader = new Image();
       loader.onload = () => {
+        const sf = $('web-stream-frame');
+        if (sf) sf.classList.add('hidden');
+        const pf = document.querySelector('.player-frame');
+        if (pf) pf.classList.remove('stream-mode');
         const img = $('mobile-screen-img');
         img.src = url;
         img.style.aspectRatio = (loader.naturalWidth > loader.naturalHeight)
@@ -523,6 +592,13 @@ function connectRoomSocket(roomId) {
     if (msg.type === 'room_update' && msg.room) {
       state.activeRoom = msg.room;
       renderActiveRoom();
+    } else if (msg.type === 'stream_media') {
+      if (state.activeRoom) state.activeRoom.streamMedia = msg.streamMedia || null;
+      renderWebStream(msg.streamMedia || null, false);
+      showToast(msg.streamMedia ? `🎬 Streaming HD lancé : ${msg.streamMedia.title || msg.streamMedia.kind}` : '⏹️ Lien streaming arrêté.');
+    } else if (msg.type === 'stream_sync') {
+      if (msg.fromUserId && state.user && msg.fromUserId === state.user.id) return;
+      postWebStreamMsg({ type: 'sync', playing: Boolean(msg.playing), currentTime: Number(msg.currentTime) || 0 });
     } else if (msg.type === 'mic_request') {
       if (isWebAdmin() && msg.userId !== state.user?.id) {
         showToast(`✋ ${msg.userName || 'Un participant'} demande la parole !`);
@@ -549,11 +625,19 @@ function connectRoomSocket(roomId) {
         img.removeAttribute('src');
         img.style.aspectRatio = '';
         if (!state.screenStream) {
-          $('stage-canvas').classList.remove('hidden');
-          $('live-pill').textContent = 'EN DIRECT • SYNC';
-          setWebLiveTv(false);
+          if (webActiveStreamMedia) {
+            renderWebStream(webActiveStreamMedia, true);
+          } else {
+            $('stage-canvas').classList.remove('hidden');
+            $('live-pill').textContent = 'EN DIRECT • SYNC';
+            setWebLiveTv(false);
+          }
         }
       } else if (msg.dataUrl) {
+        const sf = $('web-stream-frame');
+        if (sf) sf.classList.add('hidden');
+        const pf = document.querySelector('.player-frame');
+        if (pf) pf.classList.remove('stream-mode');
         img.src = msg.dataUrl;
         img.classList.remove('hidden');
         $('stage-canvas').classList.add('hidden');
@@ -567,9 +651,13 @@ function connectRoomSocket(roomId) {
           const vid = $('screen-video');
           vid.srcObject = null;
           vid.classList.add('hidden');
-          $('stage-canvas').classList.remove('hidden');
-          $('live-pill').textContent = 'EN DIRECT • SYNC';
-          setWebLiveTv(false);
+          if (webActiveStreamMedia) {
+            renderWebStream(webActiveStreamMedia, true);
+          } else {
+            $('stage-canvas').classList.remove('hidden');
+            $('live-pill').textContent = 'EN DIRECT • SYNC';
+            setWebLiveTv(false);
+          }
         }
       } else if (msg.sharerId && state.user && msg.sharerId !== state.user.id) {
         ws.send(JSON.stringify({
@@ -702,6 +790,12 @@ function renderActiveRoom() {
   const isCreator = isWebRoomCreator();
   updateWebMicButton();
   if ($('btn-share-screen')) $('btn-share-screen').classList.toggle('hidden', !isCreator);
+  const streamBtn = $('btn-web-stream-link');
+  if (streamBtn) {
+    streamBtn.classList.toggle('hidden', !isCreator);
+    streamBtn.textContent = room.streamMedia ? '🔗 Changer Lien' : '🔗 Lien Streaming';
+  }
+  renderWebStream(room.streamMedia || null, false);
   $('room-title').textContent = room.name;
   $('room-visibility-badge').textContent = room.visibility === 'private' ? 'Privée (Invitation)' : 'Publique';
   const ageEl = $('room-age-badge');
@@ -1154,6 +1248,8 @@ async function toggleCamera() {
 const _origLeaveRoom = leaveRoom;
 leaveRoom = function (notice) {
   setWebLiveTv(false);
+  webActiveStreamMedia = null;
+  renderWebStream(null, true);
   if (webWsKeepalive) { clearInterval(webWsKeepalive); webWsKeepalive = null; }
   if (webWsReconnect) { clearTimeout(webWsReconnect); webWsReconnect = null; }
   stopWebMic();
@@ -1243,6 +1339,8 @@ $('form-account').addEventListener('submit', async (e) => {
 });
 
 $('btn-create-room').addEventListener('click', () => {
+  state.selectedCatalogId = null;
+  state.selectedCatalogTitle = '';
   $('create-name').value = '';
   $('create-content').value = '';
   $('create-error').classList.add('hidden');
@@ -1254,12 +1352,13 @@ $('form-create-room').addEventListener('submit', async (e) => {
   const customTitle = $('create-content').value.trim();
   const roomName = $('create-name').value.trim() || customTitle || 'Live';
   const ageRestriction = $('create-age') ? $('create-age').value : 'all';
+  const useCat = Boolean(state.selectedCatalogId && customTitle === state.selectedCatalogTitle);
   const res = await fetch('/api/rooms', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       name: roomName,
-      contentId: 'custom',
+      contentId: useCat ? state.selectedCatalogId : 'custom',
       contentTitle: customTitle || roomName,
       visibility: $('create-visibility').value,
       ageRestriction,
@@ -1274,6 +1373,8 @@ $('form-create-room').addEventListener('submit', async (e) => {
     $('create-error').classList.remove('hidden');
     return;
   }
+  state.selectedCatalogId = null;
+  state.selectedCatalogTitle = '';
   $('create-name').value = '';
   $('create-content').value = '';
   $('modal-create-room').close();
@@ -1380,6 +1481,7 @@ if (btnWebSound) {
     unlockWebAudio();
     webSoundEnabled = !webSoundEnabled;
     btnWebSound.textContent = webSoundEnabled ? '🔊 Son ON' : '🔇 Son OFF';
+    postWebStreamMsg({ type: 'muted', muted: !webSoundEnabled });
     showToast(webSoundEnabled ? '🔊 Son de la room activé.' : '🔇 Son coupé.');
   });
 }
@@ -1397,6 +1499,7 @@ function applyWebStageFitMode() {
   if (btn) {
     btn.textContent = webStageFitMode === 'cover' ? '🔍 Rempli' : webStageFitMode === 'fill' ? '🔍 Étiré' : '🔍 Normal';
   }
+  postWebStreamMsg({ type: 'fit', mode: webStageFitMode });
 }
 const btnWebFit = $('btn-web-fit');
 if (btnWebFit) {
@@ -1406,6 +1509,79 @@ if (btnWebFit) {
     pokeWebHud();
   });
 }
+const btnWebStreamLink = $('btn-web-stream-link');
+if (btnWebStreamLink) {
+  btnWebStreamLink.addEventListener('click', () => {
+    if (!state.activeRoom || !isWebRoomCreator()) return showToast('Seul le créateur de la room peut modifier le lien streaming.');
+    const sm = state.activeRoom.streamMedia || webActiveStreamMedia;
+    if ($('web-stream-url')) $('web-stream-url').value = sm && sm.url ? sm.url : '';
+    if ($('web-stream-title')) $('web-stream-title').value = sm && sm.title ? sm.title : '';
+    if ($('web-stream-error')) $('web-stream-error').classList.add('hidden');
+    if ($('btn-web-stop-stream')) $('btn-web-stop-stream').classList.toggle('hidden', !sm);
+    if ($('modal-stream-link')) $('modal-stream-link').showModal();
+  });
+}
+const formStreamLink = $('form-stream-link');
+if (formStreamLink) {
+  formStreamLink.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.activeRoom || !state.user || !isWebRoomCreator()) return;
+    const url = $('web-stream-url').value.trim();
+    const title = $('web-stream-title').value.trim();
+    const res = await fetch(`/api/rooms/${state.activeRoom.id}/stream-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: state.user.id, url, title, active: true })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if ($('web-stream-error')) {
+        $('web-stream-error').textContent = data.error || 'Lien invalide.';
+        $('web-stream-error').classList.remove('hidden');
+      }
+      return;
+    }
+    if (data.room) {
+      state.activeRoom = data.room;
+      renderActiveRoom();
+    }
+    $('modal-stream-link').close();
+    showToast('🎬 Streaming HD lancé pour toute la room !');
+  });
+}
+const btnWebStopStream = $('btn-web-stop-stream');
+if (btnWebStopStream) {
+  btnWebStopStream.addEventListener('click', async () => {
+    if (!state.activeRoom || !state.user || !isWebRoomCreator()) return;
+    const res = await fetch(`/api/rooms/${state.activeRoom.id}/stream-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: state.user.id, active: false })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.room) {
+      state.activeRoom = data.room;
+      renderWebStream(null, true);
+      renderActiveRoom();
+    }
+    if ($('modal-stream-link')?.open) $('modal-stream-link').close();
+    showToast('⏹️ Lien streaming arrêté.');
+  });
+}
+window.addEventListener('message', (ev) => {
+  const d = ev && ev.data;
+  if (!d || d.type !== 'cs_player_event') return;
+  if (!state.activeRoom || !state.user || !isWebRoomCreator() || !state.ws || state.ws.readyState !== 1) return;
+  try {
+    state.ws.send(JSON.stringify({
+      type: 'stream_sync',
+      roomId: state.activeRoom.id,
+      userId: state.user.id,
+      playing: Boolean(d.playing),
+      currentTime: Math.max(0, Number(d.currentTime) || 0)
+    }));
+  } catch {}
+});
 const webPlayerFrame = document.querySelector('.player-frame');
 if (webPlayerFrame) {
   ['mousemove', 'touchstart', 'click'].forEach((evt) => {

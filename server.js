@@ -30,6 +30,7 @@ const CATALOG = [
     durationSec: 5400,
     category: 'Football Live',
     liveScore: '2 - 1',
+    defaultStreamUrl: 'https://www.youtube.com/watch?v=KjC2ywJpulI',
     summary: 'Choc européen en direct avec ambiance tribune partagée.'
   },
   {
@@ -40,6 +41,7 @@ const CATALOG = [
     durationSec: 5400,
     category: 'Football Live',
     liveScore: '1 - 1',
+    defaultStreamUrl: 'https://www.youtube.com/watch?v=Zt1VugPdwFw',
     summary: 'Duel au sommet en direct de Londres.'
   },
   {
@@ -49,6 +51,7 @@ const CATALOG = [
     platform: 'Netflix',
     durationSec: 7200,
     category: 'Sci-Fi • 4K',
+    defaultStreamUrl: 'https://www.youtube.com/watch?v=R6MlUcmOul8',
     summary: 'Épopée cinématographique idéale entre amis ou en couple à distance.'
   },
   {
@@ -58,6 +61,7 @@ const CATALOG = [
     platform: 'Amazon Prime',
     durationSec: 7200,
     category: 'Thriller • HD',
+    defaultStreamUrl: 'https://www.youtube.com/watch?v=eRsGyueVLvQ',
     summary: 'Suspense intense à regarder ensemble avec réactions en direct.'
   }
 ];
@@ -178,6 +182,88 @@ function defaultState() {
   };
 }
 
+function parseStreamUrl(rawUrl) {
+  const str = String(rawUrl || '').trim();
+  if (!str || !/^https?:\/\//i.test(str)) return null;
+  let parsed;
+  try {
+    parsed = new URL(str);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  const host = parsed.hostname.toLowerCase();
+  const pathname = parsed.pathname || '';
+
+  // YouTube (watch, youtu.be, shorts, live, embed)
+  let ytId = null;
+  if (host.includes('youtu.be')) {
+    const m = pathname.match(/^\/([A-Za-z0-9_-]{11})(?:[/?]|$)/);
+    if (m) ytId = m[1];
+  } else if (host.includes('youtube.com') || host.includes('youtube-nocookie.com')) {
+    const v = parsed.searchParams.get('v');
+    if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) ytId = v;
+    else {
+      const m = pathname.match(/^\/(?:embed|shorts|live)\/([A-Za-z0-9_-]{11})(?:[/?]|$)/);
+      if (m) ytId = m[1];
+    }
+  }
+  if (ytId) {
+    return {
+      url: str,
+      kind: 'youtube',
+      embedUrl: `https://www.youtube.com/embed/${ytId}?autoplay=1&playsinline=1&rel=0&modestbranding=1&enablejsapi=1`
+    };
+  }
+
+  // Vimeo
+  if (host.includes('vimeo.com')) {
+    const vm = pathname.match(/\/(\d{6,12})(?:[/?]|$)/);
+    if (vm) {
+      return {
+        url: str,
+        kind: 'embed',
+        embedUrl: `https://player.vimeo.com/video/${vm[1]}?autoplay=1`
+      };
+    }
+  }
+
+  // Dailymotion
+  if (host.includes('dailymotion.com') || host === 'dai.ly') {
+    const dm = host === 'dai.ly'
+      ? pathname.match(/^\/([A-Za-z0-9]+)(?:[/?]|$)/)
+      : pathname.match(/\/video\/([A-Za-z0-9]+)/);
+    if (dm) {
+      return {
+        url: str,
+        kind: 'embed',
+        embedUrl: `https://www.dailymotion.com/embed/video/${dm[1]}?autoplay=1`
+      };
+    }
+  }
+
+  if (/\.m3u8$/i.test(pathname)) {
+    return { url: str, kind: 'hls', embedUrl: str };
+  }
+  if (/\.(mp4|webm|ogg|mov|m4v)$/i.test(pathname)) {
+    return { url: str, kind: 'video', embedUrl: str };
+  }
+  return { url: str, kind: 'embed', embedUrl: str };
+}
+
+function buildStreamMedia(rawUrl, title, actorName) {
+  const parsed = parseStreamUrl(rawUrl);
+  if (!parsed) return null;
+  return {
+    ...parsed,
+    title: String(title || '').trim().slice(0, 90),
+    setBy: actorName || 'Admin',
+    playing: true,
+    currentTime: 0,
+    updatedAt: Date.now()
+  };
+}
+
 let state = defaultState();
 if (fs.existsSync(DATA_FILE)) {
   try {
@@ -187,6 +273,15 @@ if (fs.existsSync(DATA_FILE)) {
     }
   } catch {
     state = defaultState();
+  }
+}
+
+for (const r of state.rooms) {
+  if (r && r.contentId && r.contentId !== 'custom' && !r.streamMedia) {
+    const catItem = CATALOG.find((c) => c.id === r.contentId);
+    if (catItem && catItem.defaultStreamUrl) {
+      r.streamMedia = buildStreamMedia(catItem.defaultStreamUrl, catItem.title, r.adminName || 'Admin');
+    }
   }
 }
 
@@ -399,6 +494,19 @@ function serializeRoom(room, includePrivateDetails = false, requesterId = null) 
     isLive: true,
     screenSharing: Boolean(room.screenSharerId),
     screenSharerName: room.screenSharerName || null,
+    streamMedia: room.streamMedia
+      ? {
+          ...room.streamMedia,
+          currentTime: Math.max(
+            0,
+            Math.floor(
+              room.streamMedia.playing
+                ? (Number(room.streamMedia.currentTime) || 0) + (Date.now() - (Number(room.streamMedia.updatedAt) || Date.now())) / 1000
+                : (Number(room.streamMedia.currentTime) || 0)
+            )
+          )
+        }
+      : null,
     inviteCode: includePrivateDetails || room.visibility === 'public' ? room.inviteCode : undefined,
     adminCode: includePrivateDetails && requesterIsAdmin ? room.adminCode : undefined,
     adminId: room.adminId,
@@ -493,7 +601,7 @@ app.post('/api/users', (req, res) => {
 });
 
 app.post('/api/rooms', (req, res) => {
-  const { name, contentId, contentTitle, contentType, visibility, userId, mode, adminCode, ageRestriction, userAge } = req.body || {};
+  const { name, contentId, contentTitle, contentType, visibility, userId, mode, adminCode, ageRestriction, userAge, streamUrl } = req.body || {};
   const user = state.users.find((u) => u.id === userId);
   if (!user) {
     return res.status(401).json({ error: 'Un compte cine-supporteurs est requis.' });
@@ -507,6 +615,14 @@ app.post('/api/rooms', (req, res) => {
   const cleanAdminCode = String(adminCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12) || generateAdminCode();
   const cleanAgeRule = normalizeAgeRestriction(ageRestriction);
   const useCustom = Boolean(cleanCustomTitle) || !catalogMatch;
+  let initialStreamMedia = null;
+  if (streamUrl && String(streamUrl).trim()) {
+    initialStreamMedia = buildStreamMedia(streamUrl, finalTitle, user.name);
+  } else if (!useCustom && catalogMatch && catalogMatch.defaultStreamUrl) {
+    initialStreamMedia = buildStreamMedia(catalogMatch.defaultStreamUrl, catalogMatch.title, user.name);
+  } else if (catalogMatch && catalogMatch.defaultStreamUrl) {
+    initialStreamMedia = buildStreamMedia(catalogMatch.defaultStreamUrl, finalTitle, user.name);
+  }
   const room = {
     id: 'room-' + crypto.randomBytes(4).toString('hex'),
     name: finalName,
@@ -521,6 +637,7 @@ app.post('/api/rooms', (req, res) => {
     adminIds: [user.id],
     adminName: user.name,
     adminPlatform: useCustom ? '' : catalogMatch.platform,
+    streamMedia: initialStreamMedia,
     chatLocked: false,
     mode: ['couple', 'friends', 'family', 'supporters'].includes(mode) ? mode : 'friends',
     createdAt: Date.now(),
@@ -1003,6 +1120,34 @@ app.post('/api/rooms/:roomId/screen-audio', express.json({ limit: '2mb' }), (req
   res.json({ ok: true });
 });
 
+app.post('/api/rooms/:roomId/stream-url', (req, res) => {
+  const { userId, url, title, active } = req.body || {};
+  const room = state.rooms.find((r) => r.id === req.params.roomId);
+  if (!room) return res.status(404).json({ error: 'Room introuvable.' });
+  if (room.adminId !== userId) {
+    return res.status(403).json({ error: 'Seul le créateur de la room peut lancer ou modifier un lien streaming.' });
+  }
+  const actorName = getActorName(room, userId, room.adminName || 'Admin');
+  if (active === false || !String(url || '').trim()) {
+    room.streamMedia = null;
+    recordAdminLog(room, userId, actorName, 'stream_stop', 'a arrêté le lien streaming');
+    persist();
+    broadcastToRoom(room.id, { type: 'stream_media', roomId: room.id, streamMedia: null });
+    broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+    return res.json({ ok: true, room: serializeRoom(room, true, userId) });
+  }
+  const sm = buildStreamMedia(url, title || room.contentTitle || room.name, actorName);
+  if (!sm) {
+    return res.status(400).json({ error: 'Lien invalide. Entrez un lien https:// (YouTube, MP4, M3U8 ou lecteur streaming).' });
+  }
+  room.streamMedia = sm;
+  recordAdminLog(room, userId, actorName, 'stream_start', `a lancé le streaming « ${sm.title || sm.kind} »`);
+  persist();
+  broadcastToRoom(room.id, { type: 'stream_media', roomId: room.id, streamMedia: sm });
+  broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+  res.json({ ok: true, room: serializeRoom(room, true, userId) });
+});
+
 app.post('/api/rooms/:roomId/end', (req, res) => {
   const { adminId } = req.body || {};
   const room = state.rooms.find((r) => r.id === req.params.roomId);
@@ -1127,6 +1272,30 @@ wss.on('connection', (ws) => {
         sharerId: room.screenSharerId,
         sharerName: room.screenSharerName
       });
+      return;
+    }
+
+    if (msg.type === 'stream_sync') {
+      if (room.adminId !== msg.userId || !room.streamMedia) return;
+      room.streamMedia.playing = Boolean(msg.playing);
+      room.streamMedia.currentTime = Math.max(0, Number(msg.currentTime) || 0);
+      room.streamMedia.updatedAt = Date.now();
+      const clients = roomSockets.get(room.id);
+      if (clients) {
+        const serialized = JSON.stringify({
+          type: 'stream_sync',
+          roomId: room.id,
+          playing: room.streamMedia.playing,
+          currentTime: room.streamMedia.currentTime,
+          updatedAt: room.streamMedia.updatedAt,
+          fromUserId: msg.userId
+        });
+        for (const client of clients) {
+          if (client !== ws && client.readyState === 1) {
+            client.send(serialized);
+          }
+        }
+      }
       return;
     }
 

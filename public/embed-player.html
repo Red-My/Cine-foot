@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="referrer" content="no-referrer-when-downgrade" />
+  <title>Cine-Supporteurs — Lecteur Streaming HD</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000;
+      color: #f3f4f6;
+      overflow: hidden;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    iframe, video {
+      width: 100vw;
+      height: 100vh;
+      border: 0;
+      display: block;
+      background: #000;
+      object-fit: contain;
+    }
+    .err-box {
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      gap: 10px;
+      background: #090b0f;
+    }
+    .err-box strong { color: #e59a24; font-size: 1rem; }
+    .err-box p { color: #9aa3ae; font-size: 0.88rem; max-width: 420px; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+    (function () {
+      const root = document.getElementById('root');
+      const params = new URLSearchParams(window.location.search);
+      const kind = (params.get('kind') || 'embed').toLowerCase();
+      const rawSrc = (params.get('src') || '').trim();
+      const startSec = Math.max(0, Math.floor(Number(params.get('t')) || 0));
+
+      function showError(msg) {
+        root.innerHTML = '';
+        const box = document.createElement('div');
+        box.className = 'err-box';
+        const title = document.createElement('strong');
+        title.textContent = 'Lecteur Streaming';
+        const p = document.createElement('p');
+        p.textContent = msg;
+        box.appendChild(title);
+        box.appendChild(p);
+        root.appendChild(box);
+      }
+
+      if (!rawSrc || !/^https?:\/\//i.test(rawSrc)) {
+        showError('Lien streaming invalide ou non autorisé. Utilisez un lien commençant par https:// ou http://.');
+        return;
+      }
+
+      let safeUrl;
+      try {
+        const parsed = new URL(rawSrc);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          throw new Error('bad protocol');
+        }
+        safeUrl = parsed.toString();
+      } catch {
+        showError('Adresse streaming invalide.');
+        return;
+      }
+
+      if (kind === 'youtube' || kind === 'embed') {
+        let finalSrc = safeUrl;
+        if (kind === 'youtube' && startSec > 2 && !/[?&]start=\d+/i.test(finalSrc)) {
+          finalSrc += (finalSrc.includes('?') ? '&' : '?') + 'start=' + startSec;
+        }
+        const iframe = document.createElement('iframe');
+        iframe.src = finalSrc;
+        iframe.allow = 'autoplay; fullscreen; encrypted-media; picture-in-picture';
+        iframe.setAttribute('allowfullscreen', '');
+        iframe.setAttribute('referrerpolicy', 'no-referrer-when-downgrade');
+        root.appendChild(iframe);
+        return;
+      }
+
+      const v = document.createElement('video');
+      v.id = 'v';
+      v.playsInline = true;
+      v.autoplay = true;
+      v.controls = true;
+      v.setAttribute('playsinline', '');
+      v.setAttribute('webkit-playsinline', '');
+      root.appendChild(v);
+
+      let suppressEvents = false;
+      function applyStartAndPlay() {
+        if (startSec > 1 && Number.isFinite(v.duration) && startSec < v.duration - 2) {
+          try { v.currentTime = startSec; } catch {}
+        }
+        v.play().catch(() => {});
+      }
+
+      v.addEventListener('loadedmetadata', applyStartAndPlay, { once: true });
+
+      function emitEvent() {
+        if (suppressEvents || !window.parent || window.parent === window) return;
+        try {
+          window.parent.postMessage({
+            type: 'cs_player_event',
+            playing: !v.paused,
+            currentTime: Math.max(0, Number(v.currentTime) || 0)
+          }, '*');
+        } catch {}
+      }
+
+      v.addEventListener('play', emitEvent);
+      v.addEventListener('pause', emitEvent);
+      v.addEventListener('seeked', emitEvent);
+
+      if (kind === 'hls') {
+        if (v.canPlayType('application/vnd.apple.mpegurl')) {
+          v.src = safeUrl;
+          v.play().catch(() => {});
+        } else {
+          const s = document.createElement('script');
+          s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js';
+          s.onload = () => {
+            if (window.Hls && window.Hls.isSupported()) {
+              const hls = new window.Hls({ enableWorker: true, lowLatencyMode: true });
+              hls.loadSource(safeUrl);
+              hls.attachMedia(v);
+              hls.on(window.Hls.Events.MANIFEST_PARSED, applyStartAndPlay);
+            } else {
+              v.src = safeUrl;
+              v.play().catch(() => {});
+            }
+          };
+          s.onerror = () => {
+            v.src = safeUrl;
+            v.play().catch(() => {});
+          };
+          document.head.appendChild(s);
+        }
+      } else {
+        v.src = safeUrl;
+        v.play().catch(() => {});
+      }
+
+      window.addEventListener('message', (ev) => {
+        const d = ev && ev.data;
+        if (!d || typeof d !== 'object') return;
+        if (d.type === 'fit') {
+          const mode = d.mode === 'cover' ? 'cover' : d.mode === 'fill' ? 'fill' : 'contain';
+          v.style.objectFit = mode;
+        } else if (d.type === 'muted') {
+          v.muted = Boolean(d.muted);
+        } else if (d.type === 'sync') {
+          suppressEvents = true;
+          try {
+            const targetTime = Math.max(0, Number(d.currentTime) || 0);
+            if (Number.isFinite(v.currentTime) && Math.abs(v.currentTime - targetTime) > 1.5) {
+              v.currentTime = targetTime;
+            }
+            if (d.playing && v.paused) v.play().catch(() => {});
+            else if (!d.playing && !v.paused) v.pause();
+          } catch {}
+          setTimeout(() => { suppressEvents = false; }, 250);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

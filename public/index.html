@@ -135,6 +135,7 @@
           <canvas id="stage-canvas" width="960" height="540"></canvas>
           <video id="screen-video" class="screen-video hidden" autoplay playsinline controls></video>
           <img id="mobile-screen-img" class="screen-video hidden" alt="Écran mobile partagé" />
+          <iframe id="web-stream-frame" class="screen-video hidden" allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="no-referrer-when-downgrade" style="border:0;"></iframe>
           <div class="player-overlay-top">
             <span id="live-pill" class="live-indicator">EN DIRECT • SYNC</span>
             <span id="timer-remaining" class="timer-pill"></span>
@@ -155,6 +156,7 @@
         <div class="media-bar">
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
             <button id="btn-share-screen" class="btn btn-primary">📺 Partager l’écran</button>
+            <button id="btn-web-stream-link" class="btn btn-outline hidden">🔗 Lien Streaming</button>
             <button id="btn-toggle-camera" class="btn btn-outline">📷 Activer la caméra</button>
             <button id="btn-speak" class="btn btn-outline">🎙️ Activer le Micro</button>
             <button id="btn-web-sound" class="btn btn-outline">🔊 Son ON</button>
@@ -290,6 +292,28 @@
       <div class="modal-actions">
         <button type="button" class="btn btn-ghost" data-close>Annuler</button>
         <button type="submit" class="btn btn-primary">Valider mon âge</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Modal Lien Streaming (Créateur uniquement) -->
+  <dialog id="modal-stream-link" class="modal">
+    <form id="form-stream-link" method="dialog" class="modal-body">
+      <h2>🔗 Lien Streaming HD</h2>
+      <p class="hint">Collez un lien YouTube, Vimeo, Dailymotion, MP4, M3U8 (live) ou lecteur streaming pour le diffuser en direct à toute la room.</p>
+      <label>Lien vidéo / streaming (https://)
+        <input id="web-stream-url" type="url" placeholder="https://www.youtube.com/watch?v=... ou .m3u8 / .mp4" autocomplete="off" />
+      </label>
+      <label>Titre affiché (optionnel)
+        <input id="web-stream-title" type="text" maxlength="90" placeholder="Ex : Match du soir ou Film HD" autocomplete="off" />
+      </label>
+      <p id="web-stream-error" class="error-msg hidden"></p>
+      <div class="modal-actions" style="justify-content:space-between;flex-wrap:wrap;">
+        <button type="button" id="btn-web-stop-stream" class="btn btn-danger hidden">⏹️ Arrêter le lien</button>
+        <div style="display:flex;gap:8px;margin-left:auto;">
+          <button type="button" class="btn btn-ghost" data-close>Annuler</button>
+          <button type="submit" class="btn btn-primary">▶ Lancer sur la TV</button>
+        </div>
       </div>
     </form>
   </dialog>

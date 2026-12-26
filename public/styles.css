@@ -254,6 +254,14 @@ body {
   opacity: 0;
   pointer-events: none;
 }
+.player-frame.stream-mode .player-controls {
+  top: 10px;
+  bottom: auto;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.75), transparent);
+}
+.player-frame.stream-mode .player-overlay-top {
+  top: 52px;
+}
 .player-frame:fullscreen { display: flex; flex-direction: column; justify-content: center; background: #000; border: none; border-radius: 0; }
 .player-frame:fullscreen .screen-video { width: 100vw; height: 100vh; max-height: 100vh; aspect-ratio: auto; }
 .player-frame:fullscreen .player-controls { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(17, 19, 21, 0.85); }
