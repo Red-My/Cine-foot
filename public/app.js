@@ -836,17 +836,35 @@ $('btn-end-room').addEventListener('click', async () => {
   });
 });
 
-$('chat-form').addEventListener('submit', (e) => {
+$('chat-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const text = $('chat-input').value.trim();
-  if (!text || !state.ws || !state.activeRoom) return;
-  state.ws.send(JSON.stringify({
-    type: 'chat',
-    roomId: state.activeRoom.id,
-    userId: state.user.id,
-    text
-  }));
+  if (!text || !state.activeRoom) return;
   $('chat-input').value = '';
+  try {
+    const res = await fetch(`/api/rooms/${state.activeRoom.id}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: state.user?.id, userName: state.user?.name, text })
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data && data.room) {
+        state.activeRoom = data.room;
+        renderActiveRoom();
+        return;
+      }
+    }
+  } catch {}
+  if (state.ws && state.ws.readyState === 1) {
+    state.ws.send(JSON.stringify({
+      type: 'chat',
+      roomId: state.activeRoom.id,
+      userId: state.user.id,
+      userName: state.user.name,
+      text
+    }));
+  }
 });
 
 window.addEventListener('resize', () => {

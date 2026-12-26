@@ -425,6 +425,43 @@ app.post('/api/rooms/:roomId/join', (req, res) => {
   res.json({ room: serializeRoom(room, true) });
 });
 
+app.post('/api/rooms/:roomId/chat', (req, res) => {
+  const { userId, userName, text } = req.body || {};
+  const cleanText = String(text || '').trim().slice(0, 280);
+  if (!cleanText) return res.status(400).json({ error: 'Message vide.' });
+  const room = state.rooms.find((r) => r.id === req.params.roomId);
+  if (!room) return res.status(404).json({ error: 'Room introuvable.' });
+  if (userId && room.kickedUserIds.includes(userId)) {
+    return res.status(403).json({ error: 'Vous avez été retiré de cette room.' });
+  }
+  let participant = room.participants.find((p) => p.id === userId);
+  if (!participant) {
+    const user = state.users.find((u) => u.id === userId);
+    const name = (user && user.name) || String(userName || 'Spectateur').trim().slice(0, 40) || 'Spectateur';
+    participant = {
+      id: userId || ('guest-' + crypto.randomBytes(3).toString('hex')),
+      name,
+      role: room.adminId === userId ? 'admin' : 'member',
+      speaking: false,
+      cameraOn: false,
+      micOn: true
+    };
+    room.participants.push(participant);
+  }
+  room.messages.push({
+    id: 'm-' + Date.now() + '-' + Math.random().toString(16).slice(2, 6),
+    userId: participant.id,
+    userName: participant.name,
+    text: cleanText,
+    ts: Date.now()
+  });
+  if (room.messages.length > 100) room.messages = room.messages.slice(-100);
+  persist();
+  const serialized = serializeRoom(room, true);
+  broadcastToRoom(room.id, { type: 'room_update', room: serialized });
+  res.json({ ok: true, room: serialized });
+});
+
 app.post('/api/rooms/:roomId/kick', (req, res) => {
   const { adminId, targetUserId } = req.body || {};
   const room = state.rooms.find((r) => r.id === req.params.roomId);
@@ -641,11 +678,28 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (msg.type === 'ping') {
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+      return;
+    }
+
     if (msg.type === 'chat') {
       const text = String(msg.text || '').trim().slice(0, 280);
       if (!text) return;
-      const participant = room.participants.find((p) => p.id === msg.userId);
-      if (!participant) return;
+      let participant = room.participants.find((p) => p.id === msg.userId);
+      if (!participant) {
+        const u = state.users.find((x) => x.id === msg.userId);
+        const name = (u && u.name) || String(msg.userName || 'Spectateur').trim().slice(0, 40) || 'Spectateur';
+        participant = {
+          id: msg.userId || ('guest-' + crypto.randomBytes(3).toString('hex')),
+          name,
+          role: room.adminId === msg.userId ? 'admin' : 'member',
+          speaking: false,
+          cameraOn: false,
+          micOn: true
+        };
+        room.participants.push(participant);
+      }
       room.messages.push({
         id: 'm-' + Date.now() + '-' + Math.random().toString(16).slice(2, 6),
         userId: participant.id,
