@@ -294,6 +294,13 @@ function isRoomAdmin(room, userId) {
   return room.adminId === userId || room.adminIds.includes(userId);
 }
 
+function canUserSpeak(room, userId) {
+  if (!room || !userId) return false;
+  if (isRoomAdmin(room, userId)) return true;
+  const p = (room.participants || []).find((x) => x.id === userId);
+  return Boolean(p && p.micAllowed);
+}
+
 function serializeRoom(room, includePrivateDetails = false, requesterId = null) {
   ensureRoomAdminMeta(room);
   const content = CATALOG.find((c) => c.id === room.contentId) || CATALOG[0];
@@ -330,7 +337,13 @@ function serializeRoom(room, includePrivateDetails = false, requesterId = null) 
       duration: room.playback.duration
     },
     participantsCount: room.participants.length,
-    participants: includePrivateDetails ? room.participants : undefined,
+    participants: includePrivateDetails
+      ? room.participants.map((p) => ({
+          ...p,
+          micAllowed: isRoomAdmin(room, p.id) ? true : Boolean(p.micAllowed),
+          micRequested: Boolean(p.micRequested)
+        }))
+      : undefined,
     messages: includePrivateDetails ? room.messages : undefined,
     adminLogs: includePrivateDetails ? room.adminLogs : undefined,
     ad: ads[Math.floor(Date.now() / 30000) % ads.length]
@@ -569,6 +582,43 @@ app.post('/api/rooms/:roomId/claim-admin', (req, res) => {
   res.json({ ok: true, room: serializeRoom(room, true, userId) });
 });
 
+app.post('/api/rooms/:roomId/request-mic', (req, res) => {
+  const { userId, userName, cancel } = req.body || {};
+  const room = state.rooms.find((r) => r.id === req.params.roomId);
+  if (!room) return res.status(404).json({ error: 'Room introuvable.' });
+  if (!userId) return res.status(401).json({ error: 'Compte requis.' });
+  if (room.kickedUserIds.includes(userId)) {
+    return res.status(403).json({ error: 'Vous avez été retiré de cette room.' });
+  }
+  let p = room.participants.find((x) => x.id === userId);
+  if (!p) {
+    const u = state.users.find((x) => x.id === userId);
+    p = {
+      id: userId,
+      name: (u && u.name) || String(userName || 'Spectateur').slice(0, 40),
+      role: isRoomAdmin(room, userId) ? 'admin' : 'member',
+      speaking: false,
+      cameraOn: false,
+      micOn: false,
+      micAllowed: isRoomAdmin(room, userId),
+      micRequested: false
+    };
+    room.participants.push(p);
+  }
+  if (isRoomAdmin(room, userId) || p.micAllowed) {
+    p.micAllowed = true;
+    p.micRequested = false;
+    return res.json({ ok: true, allowed: true, room: serializeRoom(room, true, userId) });
+  }
+  p.micRequested = !Boolean(cancel);
+  persist();
+  if (p.micRequested) {
+    broadcastToRoom(room.id, { type: 'mic_request', roomId: room.id, userId: p.id, userName: p.name });
+  }
+  broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+  res.json({ ok: true, requested: p.micRequested, room: serializeRoom(room, true, userId) });
+});
+
 app.post('/api/rooms/:roomId/admin-action', (req, res) => {
   const { adminId, action, targetUserId } = req.body || {};
   const room = state.rooms.find((r) => r.id === req.params.roomId);
@@ -577,15 +627,44 @@ app.post('/api/rooms/:roomId/admin-action', (req, res) => {
     return res.status(403).json({ error: 'Accès réservé aux administrateurs.' });
   }
   const actorName = getActorName(room, adminId, 'Admin');
-  if (action === 'mute_user' && targetUserId) {
+  if (action === 'approve_mic' && targetUserId) {
+    const p = room.participants.find((x) => x.id === targetUserId);
+    if (!p) return res.status(404).json({ error: 'Participant introuvable.' });
+    p.micAllowed = true;
+    p.micRequested = false;
+    broadcastToRoom(room.id, { type: 'mic_permission', roomId: room.id, targetUserId, allowed: true, actorName });
+    recordAdminLog(room, adminId, actorName, 'approve_mic', `a autorisé ${p.name} à activer le micro`);
+    room.messages.push({
+      id: 'm-' + Date.now(),
+      userId: 'system',
+      userName: 'Administration',
+      text: `🎤 ${actorName} (Admin) a autorisé ${p.name} à prendre la parole.`,
+      ts: Date.now()
+    });
+  } else if (action === 'deny_mic' && targetUserId) {
+    const p = room.participants.find((x) => x.id === targetUserId);
+    const targetName = p ? p.name : 'un participant';
+    if (p) {
+      p.micAllowed = false;
+      p.micRequested = false;
+      p.speaking = false;
+      p.micOn = false;
+    }
+    broadcastToRoom(room.id, { type: 'mic_permission', roomId: room.id, targetUserId, allowed: false, actorName });
+    recordAdminLog(room, adminId, actorName, 'deny_mic', `a refusé la demande de parole de ${targetName}`);
+  } else if (action === 'mute_user' && targetUserId) {
     const p = room.participants.find((x) => x.id === targetUserId);
     const targetName = p ? p.name : 'un participant';
     if (p) {
       p.speaking = false;
       p.micOn = false;
+      if (!isRoomAdmin(room, targetUserId)) {
+        p.micAllowed = false;
+        p.micRequested = false;
+      }
     }
     broadcastToRoom(room.id, { type: 'admin_mute', roomId: room.id, targetUserId, actorName });
-    recordAdminLog(room, adminId, actorName, 'mute_user', `a coupé le micro de ${targetName}`);
+    recordAdminLog(room, adminId, actorName, 'mute_user', `a coupé le micro et retiré la parole à ${targetName}`);
     room.messages.push({
       id: 'm-' + Date.now(),
       userId: 'system',
@@ -598,10 +677,12 @@ app.post('/api/rooms/:roomId/admin-action', (req, res) => {
       if (!isRoomAdmin(room, p.id)) {
         p.speaking = false;
         p.micOn = false;
+        p.micAllowed = false;
+        p.micRequested = false;
       }
     }
     broadcastToRoom(room.id, { type: 'admin_mute', roomId: room.id, targetUserId: '*', excludeAdmins: room.adminIds, actorName });
-    recordAdminLog(room, adminId, actorName, 'mute_all', 'a coupé tous les micros des participants');
+    recordAdminLog(room, adminId, actorName, 'mute_all', 'a coupé et verrouillé tous les micros');
     room.messages.push({
       id: 'm-' + Date.now(),
       userId: 'system',
@@ -625,6 +706,8 @@ app.post('/api/rooms/:roomId/admin-action', (req, res) => {
     if (!p) return res.status(404).json({ error: 'Participant introuvable.' });
     if (!room.adminIds.includes(targetUserId)) room.adminIds.push(targetUserId);
     p.role = 'admin';
+    p.micAllowed = true;
+    p.micRequested = false;
     recordAdminLog(room, adminId, actorName, 'make_admin', `a donné le rôle Admin à ${p.name}`);
     room.messages.push({
       id: 'm-' + Date.now(),
@@ -800,6 +883,10 @@ wss.on('connection', (ws) => {
       const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
       if (buf.length < 2) return;
       const kind = buf[0]; // 1 = JPEG video, 2 = screen audio, 3 = live mic voice, 4 = square cam
+      if (kind === 3) {
+        const room = state.rooms.find((r) => r.id === joinedRoomId);
+        if (!room || !canUserSpeak(room, ws.userId)) return; // Enforce mic permission!
+      }
       if (kind === 1 && !ws.isScreenSharer) {
         const room = state.rooms.find((r) => r.id === joinedRoomId);
         if (room) {
@@ -864,9 +951,10 @@ wss.on('connection', (ws) => {
     if (msg.type === 'media_state') {
       const participant = room.participants.find((p) => p.id === msg.userId);
       if (!participant) return;
+      const allowed = canUserSpeak(room, msg.userId);
       if (typeof msg.cameraOn === 'boolean') participant.cameraOn = msg.cameraOn;
-      if (typeof msg.micOn === 'boolean') participant.micOn = msg.micOn;
-      if (typeof msg.speaking === 'boolean') participant.speaking = msg.speaking;
+      if (typeof msg.micOn === 'boolean') participant.micOn = allowed ? msg.micOn : false;
+      if (typeof msg.speaking === 'boolean') participant.speaking = allowed ? msg.speaking : false;
       broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
       return;
     }
@@ -919,7 +1007,9 @@ wss.on('connection', (ws) => {
           role: isRoomAdmin(room, msg.userId) ? 'admin' : 'member',
           speaking: false,
           cameraOn: false,
-          micOn: true
+          micOn: false,
+          micAllowed: isRoomAdmin(room, msg.userId),
+          micRequested: false
         };
         room.participants.push(participant);
       }
@@ -938,9 +1028,9 @@ wss.on('connection', (ws) => {
     if (msg.type === 'speaking') {
       const participant = room.participants.find((p) => p.id === msg.userId);
       if (!participant) return;
-      participant.speaking = Boolean(msg.speaking);
+      const allowed = canUserSpeak(room, msg.userId);
+      participant.speaking = allowed ? Boolean(msg.speaking) : false;
       if (participant.speaking) {
-        participant.cameraOn = true;
         participant.micOn = true;
       }
       broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });

@@ -451,6 +451,18 @@ function connectRoomSocket(roomId) {
     if (msg.type === 'room_update' && msg.room) {
       state.activeRoom = msg.room;
       renderActiveRoom();
+    } else if (msg.type === 'mic_request') {
+      if (isWebAdmin() && msg.userId !== state.user?.id) {
+        showToast(`✋ ${msg.userName || 'Un participant'} demande la parole !`);
+      }
+    } else if (msg.type === 'mic_permission' && msg.targetUserId === state.user?.id) {
+      if (msg.allowed) {
+        showToast(`🎤 ${msg.actorName || 'Admin'} vous a autorisé à parler ! Cliquez sur Activer le Micro.`);
+      } else {
+        if (state.speaking) stopWebMic();
+        showToast(`❌ ${msg.actorName || 'Admin'} a refusé / retiré l’accès au micro.`);
+      }
+      updateWebMicButton();
     } else if (msg.type === 'admin_mute') {
       const iAmAdmin = state.user && state.activeRoom && (state.activeRoom.adminId === state.user.id || (state.activeRoom.adminIds || []).includes(state.user.id));
       const targeted = msg.targetUserId === state.user?.id || (msg.targetUserId === '*' && !iAmAdmin);
@@ -536,10 +548,77 @@ function connectRoomSocket(roomId) {
   });
 }
 
+function isWebAdmin() {
+  const room = state.activeRoom;
+  if (!room || !state.user) return false;
+  return room.adminId === state.user.id || (Array.isArray(room.adminIds) && room.adminIds.includes(state.user.id));
+}
+
+function canWebUserSpeak() {
+  const room = state.activeRoom;
+  if (!room || !state.user) return false;
+  if (isWebAdmin()) return true;
+  const me = (room.participants || []).find((p) => p.id === state.user.id);
+  return Boolean(me && me.micAllowed);
+}
+
+function hasWebPendingMicRequest() {
+  const room = state.activeRoom;
+  if (!room || !state.user) return false;
+  const me = (room.participants || []).find((p) => p.id === state.user.id);
+  return Boolean(me && me.micRequested);
+}
+
+function updateWebMicButton() {
+  const btn = $('btn-speak');
+  if (!btn) return;
+  if (state.speaking) {
+    btn.textContent = '🔇 Couper le Micro';
+  } else if (canWebUserSpeak()) {
+    btn.textContent = '🎙️ Activer le Micro';
+  } else if (hasWebPendingMicRequest()) {
+    btn.textContent = '⏳ Demande envoyée (Annuler)';
+  } else {
+    btn.textContent = '✋ Demander la parole';
+  }
+}
+
+async function webAdminAction(action, targetUserId) {
+  if (!state.activeRoom || !state.user) return;
+  const res = await fetch(`/api/rooms/${state.activeRoom.id}/admin-action`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ adminId: state.user.id, action, targetUserId })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data.room) {
+    state.activeRoom = data.room;
+    renderActiveRoom();
+  } else if (data.error) {
+    showToast(data.error);
+  }
+}
+
+async function requestWebMicPermission(cancel) {
+  if (!state.activeRoom || !state.user) return;
+  const res = await fetch(`/api/rooms/${state.activeRoom.id}/request-mic`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId: state.user.id, userName: state.user.name, cancel: Boolean(cancel) })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data.room) {
+    state.activeRoom = data.room;
+    renderActiveRoom();
+  }
+  showToast(cancel ? 'Demande annulée.' : '✋ Demande de parole envoyée à l’administrateur !');
+}
+
 function renderActiveRoom() {
   const room = state.activeRoom;
   if (!room) return;
-  const isAdmin = state.user && room.adminId === state.user.id;
+  const isAdmin = isWebAdmin();
+  updateWebMicButton();
   $('room-title').textContent = room.name;
   $('room-visibility-badge').textContent = room.visibility === 'private' ? 'Privée (Invitation)' : 'Publique';
   $('room-platform-badge').textContent = room.adminPlatform;
@@ -555,6 +634,38 @@ function renderActiveRoom() {
   $('player-time').textContent = `${formatTime(room.playback.currentTime)} / ${formatTime(room.playback.duration)}`;
   const remaining = Math.max(0, room.playback.duration - room.playback.currentTime);
   $('timer-remaining').textContent = `Auto-destruction dans ${formatTime(remaining)}`;
+
+  const reqBox = $('web-mic-requests');
+  if (reqBox) {
+    const pending = isAdmin ? (room.participants || []).filter((p) => p.role !== 'admin' && p.micRequested) : [];
+    reqBox.classList.toggle('hidden', pending.length === 0);
+    reqBox.innerHTML = '';
+    if (pending.length) {
+      const title = document.createElement('div');
+      title.style.cssText = 'font-weight:800;color:#eab338;margin-bottom:8px;font-size:0.86rem;';
+      title.textContent = `✋ Demandes de parole (${pending.length})`;
+      reqBox.appendChild(title);
+      for (const p of pending) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;';
+        row.innerHTML = `<strong>✋ ${escapeHtml(p.name)}</strong>`;
+        const btns = document.createElement('div');
+        btns.style.cssText = 'display:flex;gap:6px;';
+        const okBtn = document.createElement('button');
+        okBtn.className = 'btn btn-primary btn-sm';
+        okBtn.textContent = '✅ Accepter';
+        okBtn.onclick = () => webAdminAction('approve_mic', p.id);
+        const noBtn = document.createElement('button');
+        noBtn.className = 'btn btn-danger btn-sm';
+        noBtn.textContent = '❌ Refuser';
+        noBtn.onclick = () => webAdminAction('deny_mic', p.id);
+        btns.appendChild(okBtn);
+        btns.appendChild(noBtn);
+        row.appendChild(btns);
+        reqBox.appendChild(row);
+      }
+    }
+  }
 
   const maxSlots = getMaxVideoSlots();
   $('max-video-count').textContent = String(maxSlots);
@@ -613,13 +724,28 @@ function renderActiveRoom() {
     `;
     const footer = document.createElement('div');
     footer.className = 'cam-footer';
-    footer.innerHTML = `<span>${p.name}${p.role === 'admin' ? ' ★' : ''}</span>`;
+    const micTag = p.role === 'admin' ? ' ★' : p.micRequested ? ' ✋' : p.micAllowed ? ' 🎙️' : '';
+    footer.innerHTML = `<span>${escapeHtml(p.name)}${micTag}</span>`;
     if (isAdmin && p.id !== room.adminId) {
+      const actions = document.createElement('div');
+      actions.style.cssText = 'display:flex;gap:4px;align-items:center;';
+      if (p.role !== 'admin') {
+        const micBtn = document.createElement('button');
+        micBtn.className = 'kick-btn';
+        micBtn.style.cssText = p.micAllowed
+          ? 'background:rgba(239,68,68,0.2);color:#fca5a5;'
+          : 'background:rgba(34,197,94,0.22);color:#86efac;';
+        micBtn.title = p.micAllowed ? 'Retirer la parole' : 'Autoriser à parler';
+        micBtn.textContent = p.micAllowed ? '🔇' : '🎤';
+        micBtn.addEventListener('click', () => webAdminAction(p.micAllowed ? 'mute_user' : 'approve_mic', p.id));
+        actions.appendChild(micBtn);
+      }
       const kick = document.createElement('button');
       kick.className = 'kick-btn';
       kick.textContent = 'Retirer';
       kick.addEventListener('click', () => kickParticipant(p.id));
-      footer.appendChild(kick);
+      actions.appendChild(kick);
+      footer.appendChild(actions);
     }
     tile.appendChild(header);
     tile.appendChild(footer);
@@ -741,8 +867,7 @@ function stopWebMic() {
   webMicSource = null;
   webMicZeroGain = null;
   webMicCtx = null;
-  const btn = $('btn-speak');
-  if (btn) btn.textContent = '🎙️ Activer le Micro';
+  updateWebMicButton();
   const st = $('web-mic-status');
   if (st) st.classList.add('hidden');
   if (state.ws && state.ws.readyState === 1 && state.activeRoom && state.user) {
@@ -1083,6 +1208,8 @@ $('btn-speak').addEventListener('click', async () => {
   if (state.speaking) {
     stopWebMic();
     showToast('Micro coupé.');
+  } else if (!canWebUserSpeak()) {
+    await requestWebMicPermission(hasWebPendingMicRequest());
   } else {
     await startWebMic();
   }
