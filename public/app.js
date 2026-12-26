@@ -327,6 +327,33 @@ function connectRoomSocket(roomId) {
   ws.binaryType = 'arraybuffer';
   state.ws = ws;
   let lastWebBlobUrl = null;
+  let webAudioCtx = null;
+  let webNextAudioTime = 0;
+  function playWebPcm16(bytes) {
+    try {
+      if (!webAudioCtx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) webAudioCtx = new AC();
+      }
+      if (!webAudioCtx) return;
+      if (webAudioCtx.state === 'suspended') webAudioCtx.resume().catch(() => {});
+      const len = Math.floor(bytes.byteLength / 2);
+      if (len <= 0) return;
+      const now = webAudioCtx.currentTime;
+      if (webNextAudioTime > now + 0.35) return;
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const floatBuf = new Float32Array(len);
+      for (let i = 0; i < len; i++) floatBuf[i] = view.getInt16(i * 2, true) / 32768.0;
+      const ab = webAudioCtx.createBuffer(1, len, 16000);
+      ab.getChannelData(0).set(floatBuf);
+      const src = webAudioCtx.createBufferSource();
+      src.buffer = ab;
+      src.connect(webAudioCtx.destination);
+      if (webNextAudioTime < now + 0.015) webNextAudioTime = now + 0.025;
+      src.start(webNextAudioTime);
+      webNextAudioTime += ab.duration;
+    } catch {}
+  }
   ws.addEventListener('open', () => {
     ws.send(JSON.stringify({ type: 'subscribe', roomId, userId: state.user?.id }));
   });
@@ -334,6 +361,10 @@ function connectRoomSocket(roomId) {
     if (ev.data instanceof ArrayBuffer) {
       const u8 = new Uint8Array(ev.data);
       if (u8.length < 2) return;
+      if (u8[0] === 0x02 || u8[0] === 0x03) {
+        playWebPcm16(u8.subarray(1));
+        return;
+      }
       let blob = null;
       if (u8[0] === 0x01) blob = new Blob([u8.subarray(1)], { type: 'image/jpeg' });
       else if (u8[0] === 0xFF && u8[1] === 0xD8) blob = new Blob([u8], { type: 'image/jpeg' });

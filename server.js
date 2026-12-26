@@ -241,10 +241,30 @@ setInterval(() => {
   }
 }, 2000);
 
-function serializeRoom(room, includePrivateDetails = false) {
+function generateAdminCode() {
+  return 'ADM' + crypto.randomBytes(2).toString('hex').toUpperCase();
+}
+
+function ensureRoomAdminMeta(room) {
+  if (!room.adminCode) room.adminCode = room.id.startsWith('room-') ? 'ADMIN26' : generateAdminCode();
+  if (!Array.isArray(room.adminIds)) room.adminIds = [room.adminId];
+  else if (room.adminId && !room.adminIds.includes(room.adminId)) room.adminIds.unshift(room.adminId);
+  if (typeof room.chatLocked !== 'boolean') room.chatLocked = false;
+  return room;
+}
+
+function isRoomAdmin(room, userId) {
+  if (!room || !userId) return false;
+  ensureRoomAdminMeta(room);
+  return room.adminId === userId || room.adminIds.includes(userId);
+}
+
+function serializeRoom(room, includePrivateDetails = false, requesterId = null) {
+  ensureRoomAdminMeta(room);
   const content = CATALOG.find((c) => c.id === room.contentId) || CATALOG[0];
   const ads = TARGETED_ADS[content.type] || TARGETED_ADS.film;
   const currentTime = Math.floor(getEffectiveTime(room));
+  const requesterIsAdmin = requesterId ? isRoomAdmin(room, requesterId) : false;
   return {
     id: room.id,
     name: room.name,
@@ -256,9 +276,12 @@ function serializeRoom(room, includePrivateDetails = false) {
     screenSharing: Boolean(room.screenSharerId),
     screenSharerName: room.screenSharerName || null,
     inviteCode: includePrivateDetails || room.visibility === 'public' ? room.inviteCode : undefined,
+    adminCode: includePrivateDetails && requesterIsAdmin ? room.adminCode : undefined,
     adminId: room.adminId,
+    adminIds: room.adminIds,
     adminName: room.adminName,
     adminPlatform: room.adminPlatform,
+    chatLocked: Boolean(room.chatLocked),
     mode: room.mode,
     createdAt: room.createdAt,
     playback: {
@@ -330,7 +353,7 @@ app.post('/api/users', (req, res) => {
 });
 
 app.post('/api/rooms', (req, res) => {
-  const { name, contentId, visibility, userId, mode } = req.body || {};
+  const { name, contentId, visibility, userId, mode, adminCode } = req.body || {};
   const user = state.users.find((u) => u.id === userId);
   if (!user) {
     return res.status(401).json({ error: 'Un compte cine-supporteurs est requis.' });
@@ -339,15 +362,19 @@ app.post('/api/rooms', (req, res) => {
   if (!user.platforms.includes(content.platform)) {
     user.platforms.push(content.platform);
   }
+  const cleanAdminCode = String(adminCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12) || generateAdminCode();
   const room = {
     id: 'room-' + crypto.randomBytes(4).toString('hex'),
     name: String(name || `${content.title}`).trim().slice(0, 70),
     contentId: content.id,
     visibility: visibility === 'private' ? 'private' : 'public',
     inviteCode: generateInviteCode(),
+    adminCode: cleanAdminCode,
     adminId: user.id,
+    adminIds: [user.id],
     adminName: user.name,
     adminPlatform: content.platform,
+    chatLocked: false,
     mode: ['couple', 'friends', 'family', 'supporters'].includes(mode) ? mode : 'friends',
     createdAt: Date.now(),
     playback: { playing: true, currentTime: 0, duration: content.durationSec, updatedAt: Date.now() },
@@ -367,7 +394,7 @@ app.post('/api/rooms', (req, res) => {
   };
   state.rooms.unshift(room);
   persist();
-  res.status(201).json({ room: serializeRoom(room, true) });
+  res.status(201).json({ room: serializeRoom(room, true, user.id) });
 });
 
 app.post('/api/rooms/join-by-code', (req, res) => {
@@ -375,24 +402,51 @@ app.post('/api/rooms/join-by-code', (req, res) => {
   const user = state.users.find((u) => u.id === userId);
   if (!user) return res.status(401).json({ error: 'Compte cine-supporteurs requis.' });
   const code = String(inviteCode || '').trim().toUpperCase();
-  const room = state.rooms.find((r) => r.inviteCode === code);
-  if (!room) return res.status(404).json({ error: 'Code d’invitation invalide ou room déjà détruite.' });
+  let room = state.rooms.find((r) => r.inviteCode === code);
+  let claimedAsAdmin = false;
+  if (!room) {
+    // Also allow entering directly using a room's Admin Code!
+    room = state.rooms.find((r) => {
+      ensureRoomAdminMeta(r);
+      return r.adminCode === code;
+    });
+    if (room) claimedAsAdmin = true;
+  }
+  if (!room) return res.status(404).json({ error: 'Code invalide ou room déjà détruite.' });
   if (room.kickedUserIds.includes(user.id)) {
     return res.status(403).json({ error: 'Vous avez été retiré de cette room par l’administrateur.' });
   }
-  if (!room.participants.some((p) => p.id === user.id)) {
+  ensureRoomAdminMeta(room);
+  if (claimedAsAdmin && !room.adminIds.includes(user.id)) {
+    room.adminIds.push(user.id);
+  }
+  const existing = room.participants.find((p) => p.id === user.id);
+  if (!existing) {
     room.participants.push({
       id: user.id,
       name: user.name,
-      role: room.adminId === user.id ? 'admin' : 'member',
+      role: isRoomAdmin(room, user.id) ? 'admin' : 'member',
       speaking: false,
       cameraOn: false,
       micOn: true
     });
+    if (claimedAsAdmin) {
+      room.messages.push({
+        id: 'm-' + Date.now(),
+        userId: 'system',
+        userName: 'Système',
+        text: `🛡️ ${user.name} a rejoint la room en tant qu’Administrateur.`,
+        ts: Date.now()
+      });
+    }
+    persist();
+    broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+  } else if (claimedAsAdmin && existing.role !== 'admin') {
+    existing.role = 'admin';
     persist();
     broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
   }
-  res.json({ room: serializeRoom(room, true) });
+  res.json({ room: serializeRoom(room, true, user.id) });
 });
 
 app.post('/api/rooms/:roomId/join', (req, res) => {
@@ -404,25 +458,126 @@ app.post('/api/rooms/:roomId/join', (req, res) => {
   if (room.kickedUserIds.includes(user.id)) {
     return res.status(403).json({ error: 'Vous avez été retiré de cette room par l’administrateur.' });
   }
-  if (room.visibility === 'private' && room.adminId !== user.id) {
-    const code = String(inviteCode || '').trim().toUpperCase();
+  ensureRoomAdminMeta(room);
+  let claimedAsAdmin = false;
+  const code = String(inviteCode || '').trim().toUpperCase();
+  if (code && code === room.adminCode) {
+    claimedAsAdmin = true;
+    if (!room.adminIds.includes(user.id)) room.adminIds.push(user.id);
+  } else if (room.visibility === 'private' && !isRoomAdmin(room, user.id)) {
     if (code !== room.inviteCode) {
-      return res.status(403).json({ error: 'Invitation obligatoire de l’administrateur pour une room privée.' });
+      return res.status(403).json({ error: 'Code d’invitation obligatoire pour une room privée.' });
     }
   }
-  if (!room.participants.some((p) => p.id === user.id)) {
+  const existing = room.participants.find((p) => p.id === user.id);
+  if (!existing) {
     room.participants.push({
       id: user.id,
       name: user.name,
-      role: room.adminId === user.id ? 'admin' : 'member',
+      role: isRoomAdmin(room, user.id) ? 'admin' : 'member',
       speaking: false,
       cameraOn: false,
       micOn: true
     });
     persist();
     broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+  } else if (claimedAsAdmin && existing.role !== 'admin') {
+    existing.role = 'admin';
+    persist();
+    broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
   }
-  res.json({ room: serializeRoom(room, true) });
+  res.json({ room: serializeRoom(room, true, user.id) });
+});
+
+app.post('/api/rooms/:roomId/claim-admin', (req, res) => {
+  const { userId, userName, adminCode } = req.body || {};
+  const room = state.rooms.find((r) => r.id === req.params.roomId);
+  if (!room) return res.status(404).json({ error: 'Room introuvable.' });
+  ensureRoomAdminMeta(room);
+  const code = String(adminCode || '').trim().toUpperCase();
+  if (!code || code !== room.adminCode) {
+    return res.status(403).json({ error: 'Code Admin incorrect.' });
+  }
+  if (!userId) return res.status(401).json({ error: 'Compte requis.' });
+  if (!room.adminIds.includes(userId)) room.adminIds.push(userId);
+  let participant = room.participants.find((p) => p.id === userId);
+  if (!participant) {
+    const u = state.users.find((x) => x.id === userId);
+    participant = {
+      id: userId,
+      name: (u && u.name) || String(userName || 'Admin').slice(0, 40),
+      role: 'admin',
+      speaking: false,
+      cameraOn: false,
+      micOn: true
+    };
+    room.participants.push(participant);
+  } else {
+    participant.role = 'admin';
+  }
+  room.messages.push({
+    id: 'm-' + Date.now(),
+    userId: 'system',
+    userName: 'Administration',
+    text: `🛡️ ${participant.name} est maintenant Administrateur (contrôle micro, chat et modération).`,
+    ts: Date.now()
+  });
+  persist();
+  broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+  res.json({ ok: true, room: serializeRoom(room, true, userId) });
+});
+
+app.post('/api/rooms/:roomId/admin-action', (req, res) => {
+  const { adminId, action, targetUserId } = req.body || {};
+  const room = state.rooms.find((r) => r.id === req.params.roomId);
+  if (!room) return res.status(404).json({ error: 'Room introuvable.' });
+  if (!isRoomAdmin(room, adminId)) {
+    return res.status(403).json({ error: 'Accès réservé aux administrateurs.' });
+  }
+  if (action === 'mute_user' && targetUserId) {
+    const p = room.participants.find((x) => x.id === targetUserId);
+    if (p) {
+      p.speaking = false;
+      p.micOn = false;
+    }
+    broadcastToRoom(room.id, { type: 'admin_mute', roomId: room.id, targetUserId });
+    room.messages.push({
+      id: 'm-' + Date.now(),
+      userId: 'system',
+      userName: 'Administration',
+      text: `🔇 L’administrateur a coupé le micro de ${p ? p.name : 'un participant'}.`,
+      ts: Date.now()
+    });
+  } else if (action === 'mute_all') {
+    for (const p of room.participants) {
+      if (!isRoomAdmin(room, p.id)) {
+        p.speaking = false;
+        p.micOn = false;
+      }
+    }
+    broadcastToRoom(room.id, { type: 'admin_mute', roomId: room.id, targetUserId: '*', excludeAdmins: room.adminIds });
+    room.messages.push({
+      id: 'm-' + Date.now(),
+      userId: 'system',
+      userName: 'Administration',
+      text: '🔇 L’administrateur a coupé tous les micros des participants.',
+      ts: Date.now()
+    });
+  } else if (action === 'toggle_chat_lock') {
+    room.chatLocked = !room.chatLocked;
+    room.messages.push({
+      id: 'm-' + Date.now(),
+      userId: 'system',
+      userName: 'Administration',
+      text: room.chatLocked ? '🔒 Le chat a été mis en pause par l’administrateur.' : '💬 Le chat est de nouveau ouvert à tous !',
+      ts: Date.now()
+    });
+  } else {
+    return res.status(400).json({ error: 'Action admin inconnue.' });
+  }
+  persist();
+  broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+  res.json({ ok: true, room: serializeRoom(room, true, adminId) });
 });
 
 app.post('/api/rooms/:roomId/chat', (req, res) => {
@@ -434,6 +589,9 @@ app.post('/api/rooms/:roomId/chat', (req, res) => {
   if (userId && room.kickedUserIds.includes(userId)) {
     return res.status(403).json({ error: 'Vous avez été retiré de cette room.' });
   }
+  if (room.chatLocked && !isRoomAdmin(room, userId)) {
+    return res.status(403).json({ error: 'Le chat est temporairement bloqué par l’administrateur.' });
+  }
   let participant = room.participants.find((p) => p.id === userId);
   if (!participant) {
     const user = state.users.find((u) => u.id === userId);
@@ -441,7 +599,7 @@ app.post('/api/rooms/:roomId/chat', (req, res) => {
     participant = {
       id: userId || ('guest-' + crypto.randomBytes(3).toString('hex')),
       name,
-      role: room.adminId === userId ? 'admin' : 'member',
+      role: isRoomAdmin(room, userId) ? 'admin' : 'member',
       speaking: false,
       cameraOn: false,
       micOn: true
@@ -457,20 +615,19 @@ app.post('/api/rooms/:roomId/chat', (req, res) => {
   });
   if (room.messages.length > 100) room.messages = room.messages.slice(-100);
   persist();
-  const serialized = serializeRoom(room, true);
-  broadcastToRoom(room.id, { type: 'room_update', room: serialized });
-  res.json({ ok: true, room: serialized });
+  broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
+  res.json({ ok: true, room: serializeRoom(room, true, userId) });
 });
 
 app.post('/api/rooms/:roomId/kick', (req, res) => {
   const { adminId, targetUserId } = req.body || {};
   const room = state.rooms.find((r) => r.id === req.params.roomId);
   if (!room) return res.status(404).json({ error: 'Room introuvable.' });
-  if (room.adminId !== adminId) {
+  if (!isRoomAdmin(room, adminId)) {
     return res.status(403).json({ error: 'Seul l’administrateur peut retirer un participant.' });
   }
-  if (targetUserId === room.adminId) {
-    return res.status(400).json({ error: 'Impossible de retirer l’administrateur.' });
+  if (isRoomAdmin(room, targetUserId)) {
+    return res.status(400).json({ error: 'Impossible de retirer un administrateur.' });
   }
   room.participants = room.participants.filter((p) => p.id !== targetUserId);
   if (!room.kickedUserIds.includes(targetUserId)) room.kickedUserIds.push(targetUserId);
@@ -484,7 +641,7 @@ app.post('/api/rooms/:roomId/kick', (req, res) => {
   persist();
   broadcastToRoom(room.id, { type: 'user_kicked', userId: targetUserId });
   broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
-  res.json({ room: serializeRoom(room, true) });
+  res.json({ room: serializeRoom(room, true, adminId) });
 });
 
 app.post('/api/rooms/:roomId/screen-frame', express.json({ limit: '4mb' }), (req, res) => {
@@ -561,7 +718,7 @@ app.post('/api/rooms/:roomId/end', (req, res) => {
   const { adminId } = req.body || {};
   const room = state.rooms.find((r) => r.id === req.params.roomId);
   if (!room) return res.status(404).json({ error: 'Room introuvable.' });
-  if (room.adminId !== adminId) {
+  if (!isRoomAdmin(room, adminId)) {
     return res.status(403).json({ error: 'Seul l’administrateur peut terminer le programme.' });
   }
   destroyRoom(room.id, 'Le film/match est terminé. La room a été détruite automatiquement.');
@@ -577,7 +734,7 @@ wss.on('connection', (ws) => {
       if (!joinedRoomId) return;
       const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
       if (buf.length < 2) return;
-      const kind = buf[0]; // 1 = JPEG video frame, 2 = PCM16 audio chunk
+      const kind = buf[0]; // 1 = JPEG video, 2 = screen audio, 3 = live mic voice, 4 = square cam
       if (kind === 1 && !ws.isScreenSharer) {
         const room = state.rooms.find((r) => r.id === joinedRoomId);
         if (room) {
@@ -612,7 +769,7 @@ wss.on('connection', (ws) => {
       roomSockets.get(joinedRoomId).add(ws);
       const room = state.rooms.find((r) => r.id === joinedRoomId);
       if (room) {
-        ws.send(JSON.stringify({ type: 'room_update', room: serializeRoom(room, true) }));
+        ws.send(JSON.stringify({ type: 'room_update', room: serializeRoom(room, true, ws.userId) }));
         if (ws.userId) {
           const clients = roomSockets.get(room.id);
           for (const client of clients) {
@@ -686,6 +843,7 @@ wss.on('connection', (ws) => {
     if (msg.type === 'chat') {
       const text = String(msg.text || '').trim().slice(0, 280);
       if (!text) return;
+      if (room.chatLocked && !isRoomAdmin(room, msg.userId)) return;
       let participant = room.participants.find((p) => p.id === msg.userId);
       if (!participant) {
         const u = state.users.find((x) => x.id === msg.userId);
@@ -693,7 +851,7 @@ wss.on('connection', (ws) => {
         participant = {
           id: msg.userId || ('guest-' + crypto.randomBytes(3).toString('hex')),
           name,
-          role: room.adminId === msg.userId ? 'admin' : 'member',
+          role: isRoomAdmin(room, msg.userId) ? 'admin' : 'member',
           speaking: false,
           cameraOn: false,
           micOn: true
@@ -716,7 +874,6 @@ wss.on('connection', (ws) => {
       const participant = room.participants.find((p) => p.id === msg.userId);
       if (!participant) return;
       participant.speaking = Boolean(msg.speaking);
-      // PDF requirement: when someone speaks during the film/match, camera auto-triggers & activates
       if (participant.speaking) {
         participant.cameraOn = true;
         participant.micOn = true;
@@ -724,7 +881,7 @@ wss.on('connection', (ws) => {
       broadcastToRoom(room.id, { type: 'room_update', room: serializeRoom(room, true) });
     }
 
-    if (msg.type === 'playback' && msg.userId === room.adminId) {
+    if (msg.type === 'playback' && isRoomAdmin(room, msg.userId)) {
       const now = Date.now();
       const current = typeof msg.currentTime === 'number'
         ? Math.max(0, Math.min(room.playback.duration, msg.currentTime))
