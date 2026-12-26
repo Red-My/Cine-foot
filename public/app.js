@@ -438,8 +438,38 @@ async function startScreenShare() {
   }
 }
 
+let browserWakeLock = null;
+
+async function acquireBrowserWakeLock() {
+  try {
+    if (navigator.wakeLock && typeof navigator.wakeLock.request === 'function') {
+      if (browserWakeLock) {
+        try { await browserWakeLock.release(); } catch {}
+        browserWakeLock = null;
+      }
+      browserWakeLock = await navigator.wakeLock.request('screen');
+    }
+  } catch {}
+}
+
+async function releaseBrowserWakeLock() {
+  try {
+    if (browserWakeLock) {
+      await browserWakeLock.release();
+      browserWakeLock = null;
+    }
+  } catch {}
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.activeRoom) {
+    acquireBrowserWakeLock();
+  }
+});
+
 function leaveRoom(notice) {
   stopScreenShare(true);
+  releaseBrowserWakeLock();
   if (state.ws) {
     state.ws.close();
     state.ws = null;
@@ -500,6 +530,7 @@ function playWebPcm16(bytes, isVoice) {
 }
 
 function connectRoomSocket(roomId) {
+  acquireBrowserWakeLock();
   if (webWsKeepalive) { clearInterval(webWsKeepalive); webWsKeepalive = null; }
   if (webWsReconnect) { clearTimeout(webWsReconnect); webWsReconnect = null; }
   if (state.ws) { try { state.ws.onclose = null; state.ws.close(); } catch {} state.ws = null; }
