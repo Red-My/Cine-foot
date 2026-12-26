@@ -62,13 +62,17 @@ async function ensureUser() {
       }
     } catch {}
   }
+  let pseudo = '';
+  while (!pseudo) {
+    pseudo = (window.prompt('Choisis ton Pseudo ★ (il sera visible dans les rooms) :', '') || '').trim().slice(0, 40);
+  }
   const res = await fetch('/api/users', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      name: 'Imad',
-      email: 'imad@cine-supporteurs.local',
-      platforms: ['Netflix', 'Amazon Prime', 'beIN Sports', 'Sky']
+      name: pseudo,
+      email: `u${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}@cine-supporteurs.app`,
+      platforms: []
     })
   });
   const data = await res.json();
@@ -79,7 +83,7 @@ async function ensureUser() {
 }
 
 function updateAccountButton() {
-  $('btn-open-account').textContent = state.user ? `${state.user.name} (${state.user.platforms.length} plateformes)` : 'Mon compte';
+  $('btn-open-account').textContent = state.user && state.user.name ? `${state.user.name} ★` : 'Mon Pseudo ★';
 }
 
 async function loadBootstrap() {
@@ -1356,10 +1360,13 @@ $('form-account').addEventListener('submit', async (e) => {
   const platforms = [...document.querySelectorAll('input[name="platform"]:checked')].map((el) => el.value);
   const rawAge = $('acc-age') ? $('acc-age').value.trim() : '';
   const age = rawAge ? Math.floor(Number(rawAge)) : null;
+  const pseudo = $('acc-name').value.trim();
+  if (!pseudo) { showToast('Écris ton Pseudo ★'); return; }
+  const email = $('acc-email').value.trim() || (state.user && state.user.email) || `u${Date.now().toString(36)}@cine-supporteurs.app`;
   const res = await fetch('/api/users', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: $('acc-name').value, email: $('acc-email').value, age, platforms })
+    body: JSON.stringify({ name: pseudo, email, age, platforms })
   });
   const data = await res.json();
   if (res.ok) {

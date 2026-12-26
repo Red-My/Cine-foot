@@ -52,7 +52,7 @@
     <nav class="topbar-actions">
       <button id="btn-open-intro" class="btn btn-outline">🎬 Présentation</button>
       <button id="btn-join-private" class="btn btn-outline">Rejoindre une Room privée</button>
-      <button id="btn-open-account" class="btn btn-primary">Mon compte</button>
+      <button id="btn-open-account" class="btn btn-primary">Mon Pseudo ★</button>
     </nav>
   </header>
 
@@ -98,7 +98,7 @@
         </div>
       </div>
       <div style="display:flex;gap:10px;margin-bottom:14px;">
-        <input id="web-lives-search" type="search" placeholder="🔍 Rechercher un Live / une Room par nom (ex: Imad)..."
+        <input id="web-lives-search" type="search" placeholder="🔍 Rechercher un Live / une Room par nom..."
                style="flex:1;padding:11px 14px;border-radius:10px;border:1px solid rgba(255,255,255,0.16);background:#12151a;color:#f5f7fa;font-size:0.95rem;" />
         <button id="btn-web-lives-search" type="button" class="btn btn-primary btn-sm">🔍 Chercher</button>
       </div>
@@ -201,10 +201,10 @@
       <h2>Compte cine-supporteurs</h2>
       <p class="hint">Tous les participants doivent avoir un compte. Indiquez votre âge pour accéder aux rooms +18 ou -18.</p>
       <label>Nom d’affichage
-        <input id="acc-name" type="text" required maxlength="40" value="Imad" />
+        <input id="acc-name" type="text" required maxlength="40" value="" placeholder="Ton Pseudo ★" />
       </label>
       <label>Email
-        <input id="acc-email" type="email" required maxlength="80" value="imad@cine-supporteurs.local" />
+        <input id="acc-email" type="email" maxlength="80" value="" placeholder="(optionnel)" />
       </label>
       <label>🎂 Âge (pour les Rooms +18 / -18)
         <input id="acc-age" type="number" min="5" max="120" placeholder="Ex : 22 ou 16" />
