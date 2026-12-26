@@ -231,9 +231,29 @@ body {
   border-radius: var(--radius);
   overflow: hidden;
 }
-#stage-canvas, .screen-video { width: 100%; height: auto; display: block; aspect-ratio: 16 / 9; background: #000; object-fit: cover; }
+#stage-canvas, .screen-video { width: 100%; height: auto; display: block; aspect-ratio: 16 / 9; background: #000; object-fit: contain; }
+.screen-video.fit-cover { object-fit: cover; }
 .screen-video.fit-contain { object-fit: contain; }
 .screen-video.fit-fill { object-fit: fill; }
+.player-frame.live-tv #btn-play-pause,
+.player-frame.live-tv #player-seek,
+.player-frame.live-tv #player-time { display: none; }
+.player-frame.live-tv .player-controls {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  justify-content: flex-end;
+  background: linear-gradient(180deg, transparent, rgba(0, 0, 0, 0.78));
+  border-top: none;
+  transition: opacity 0.28s ease;
+}
+.player-frame.live-tv .player-overlay-top { transition: opacity 0.28s ease; }
+.player-frame.live-tv.hud-hidden .player-overlay-top,
+.player-frame.live-tv.hud-hidden .player-controls {
+  opacity: 0;
+  pointer-events: none;
+}
 .player-frame:fullscreen { display: flex; flex-direction: column; justify-content: center; background: #000; border: none; border-radius: 0; }
 .player-frame:fullscreen .screen-video { width: 100vw; height: 100vh; max-height: 100vh; aspect-ratio: auto; }
 .player-frame:fullscreen .player-controls { position: absolute; left: 0; right: 0; bottom: 0; background: rgba(17, 19, 21, 0.85); }

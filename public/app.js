@@ -242,6 +242,38 @@ function enterRoom(room) {
   startStageLoop();
 }
 
+let webHudTimer = null;
+let webLiveTvActive = false;
+
+function setWebLiveTv(active) {
+  const frame = document.querySelector('.player-frame');
+  const next = Boolean(active);
+  const turnedOn = next && !webLiveTvActive;
+  webLiveTvActive = next;
+  if (webHudTimer) { clearTimeout(webHudTimer); webHudTimer = null; }
+  if (!frame) return;
+  frame.classList.toggle('live-tv', next);
+  if (!next) {
+    frame.classList.remove('hud-hidden');
+  } else if (turnedOn) {
+    frame.classList.remove('hud-hidden');
+    webHudTimer = setTimeout(() => {
+      if (webLiveTvActive) frame.classList.add('hud-hidden');
+    }, 2600);
+  }
+}
+
+function pokeWebHud() {
+  if (!webLiveTvActive) return;
+  const frame = document.querySelector('.player-frame');
+  if (!frame) return;
+  frame.classList.remove('hud-hidden');
+  if (webHudTimer) clearTimeout(webHudTimer);
+  webHudTimer = setTimeout(() => {
+    if (webLiveTvActive) frame.classList.add('hud-hidden');
+  }, 3000);
+}
+
 function stopScreenShare(notify = true) {
   if (state.screenStream) {
     state.screenStream.getTracks().forEach((t) => t.stop());
@@ -256,6 +288,7 @@ function stopScreenShare(notify = true) {
   $('stage-canvas').classList.remove('hidden');
   $('btn-share-screen').textContent = '📺 Partager l’écran';
   $('live-pill').textContent = 'EN DIRECT • SYNC';
+  setWebLiveTv(false);
   if (notify && state.ws && state.activeRoom && state.user) {
     state.ws.send(JSON.stringify({
       type: 'screen_share_state',
@@ -272,6 +305,7 @@ function showSharedStream(stream, label) {
   vid.classList.remove('hidden');
   $('stage-canvas').classList.add('hidden');
   $('live-pill').textContent = label || 'ÉCRAN PARTAGÉ • EN DIRECT';
+  setWebLiveTv(true);
 }
 
 async function createOfferForPeer(targetUserId) {
@@ -476,6 +510,7 @@ function connectRoomSocket(roomId) {
         $('stage-canvas').classList.add('hidden');
         $('screen-video').classList.add('hidden');
         $('live-pill').textContent = 'ÉCRAN MOBILE • EN DIRECT';
+        setWebLiveTv(true);
         if (lastWebBlobUrl) URL.revokeObjectURL(lastWebBlobUrl);
         lastWebBlobUrl = url;
       };
@@ -516,6 +551,7 @@ function connectRoomSocket(roomId) {
         if (!state.screenStream) {
           $('stage-canvas').classList.remove('hidden');
           $('live-pill').textContent = 'EN DIRECT • SYNC';
+          setWebLiveTv(false);
         }
       } else if (msg.dataUrl) {
         img.src = msg.dataUrl;
@@ -523,6 +559,7 @@ function connectRoomSocket(roomId) {
         $('stage-canvas').classList.add('hidden');
         $('screen-video').classList.add('hidden');
         $('live-pill').textContent = `ÉCRAN MOBILE • ${(msg.sharerName || 'ADMIN').toUpperCase()}`;
+        setWebLiveTv(true);
       }
     } else if (msg.type === 'screen_share_state') {
       if (!msg.active) {
@@ -532,6 +569,7 @@ function connectRoomSocket(roomId) {
           vid.classList.add('hidden');
           $('stage-canvas').classList.remove('hidden');
           $('live-pill').textContent = 'EN DIRECT • SYNC';
+          setWebLiveTv(false);
         }
       } else if (msg.sharerId && state.user && msg.sharerId !== state.user.id) {
         ws.send(JSON.stringify({
@@ -1115,6 +1153,7 @@ async function toggleCamera() {
 
 const _origLeaveRoom = leaveRoom;
 leaveRoom = function (notice) {
+  setWebLiveTv(false);
   if (webWsKeepalive) { clearInterval(webWsKeepalive); webWsKeepalive = null; }
   if (webWsReconnect) { clearTimeout(webWsReconnect); webWsReconnect = null; }
   stopWebMic();
@@ -1345,24 +1384,32 @@ if (btnWebSound) {
   });
 }
 
-let webStageFitMode = 'cover';
+let webStageFitMode = 'contain';
 function applyWebStageFitMode() {
   const els = [$('screen-video'), $('mobile-screen-img')];
   for (const el of els) {
     if (!el) continue;
-    el.classList.toggle('fit-contain', webStageFitMode === 'contain');
+    el.classList.toggle('fit-cover', webStageFitMode === 'cover');
     el.classList.toggle('fit-fill', webStageFitMode === 'fill');
+    el.classList.toggle('fit-contain', webStageFitMode === 'contain');
   }
   const btn = $('btn-web-fit');
   if (btn) {
-    btn.textContent = webStageFitMode === 'cover' ? '🔍 Rempli' : webStageFitMode === 'fill' ? '🔍 Étiré' : '🔍 Adapté';
+    btn.textContent = webStageFitMode === 'cover' ? '🔍 Rempli' : webStageFitMode === 'fill' ? '🔍 Étiré' : '🔍 Normal';
   }
 }
 const btnWebFit = $('btn-web-fit');
 if (btnWebFit) {
   btnWebFit.addEventListener('click', () => {
-    webStageFitMode = webStageFitMode === 'cover' ? 'fill' : webStageFitMode === 'fill' ? 'contain' : 'cover';
+    webStageFitMode = webStageFitMode === 'contain' ? 'cover' : webStageFitMode === 'cover' ? 'fill' : 'contain';
     applyWebStageFitMode();
+    pokeWebHud();
+  });
+}
+const webPlayerFrame = document.querySelector('.player-frame');
+if (webPlayerFrame) {
+  ['mousemove', 'touchstart', 'click'].forEach((evt) => {
+    webPlayerFrame.addEventListener(evt, pokeWebHud, { passive: true });
   });
 }
 const btnWebFs = $('btn-web-fs');
@@ -1674,6 +1721,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // Init
+applyWebStageFitMode();
 ensureUser().then(loadBootstrap);
 openWebIntro(false);
 setInterval(() => {
