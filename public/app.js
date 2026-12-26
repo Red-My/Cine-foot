@@ -1405,8 +1405,166 @@ window.addEventListener('resize', () => {
   if (state.activeRoom) renderActiveRoom();
 });
 
+// Opening Presentation (4 slides)
+const WEB_INTRO_SLIDES = [
+  {
+    bg: 'img/ucl.jpg',
+    isHeroLogo: true,
+    tag: '🎬⚽ BIENVENUE • CINÉMA & TRIBUNE LIVE',
+    title: 'Cine-Supporteurs',
+    desc: 'Regardez vos matchs et vos films ensemble en direct, même à distance, comme dans le même salon ou au stade.',
+    points: [
+      '📺 Partage d’écran fluide & son sans écho',
+      '📷 Caméras plein format & voix en direct',
+      '💬 Chat temps réel ouvert à tous'
+    ]
+  },
+  {
+    bg: 'img/dune.jpg',
+    img: 'img/dune.jpg',
+    tag: '🔴 LIVES EN DIRECT',
+    title: 'Rooms Publiques, Privées & Âge (+18 / -18)',
+    desc: 'Écrivez librement le titre du film ou du match que vous voulez. Ouvrez une room publique ou privée par code avec filtre d’âge +18 / -18.',
+    points: [
+      '✏️ Titre libre de votre film ou match',
+      '🌐 Public libre ou 🔒 Privé par code',
+      '🔞 Vérification +18 / 🧒 -18 intégrée'
+    ]
+  },
+  {
+    bg: 'img/pl.jpg',
+    img: 'img/pl.jpg',
+    tag: '📱 EXPÉRIENCE IMMERSIVE',
+    title: 'Écran plein format & Rotation automatique',
+    desc: 'Tournez votre téléphone dans n’importe quel sens : la vidéo, le partage d’écran et les caméras plein format tournent automatiquement avec vous.',
+    points: [
+      '🔄 Rotation auto 4 directions + bouton manuel',
+      '📷 Touchez une caméra pour l’agrandir',
+      '⛶ Mode plein écran cinéma'
+    ]
+  },
+  {
+    bg: 'img/casa.jpg',
+    img: 'img/casa.jpg',
+    tag: '🛡️ CONTRÔLE ADMINISTRATEUR',
+    title: 'Micro sur autorisation & Modération',
+    desc: 'Gardez le contrôle : les spectateurs lèvent la main (✋) pour parler, les Admins acceptent en un clic et la room se détruit automatiquement à la fin.',
+    points: [
+      '✋ Demander la parole • ✅ Accepter / ❌ Refuser',
+      '🛡️ Code Admin & nomination de co-admins',
+      '⏱️ Auto-destruction à la fin du programme'
+    ]
+  }
+];
+
+let webIntroIdx = 0;
+let webIntroTouchX = null;
+
+function renderWebIntro() {
+  const s = WEB_INTRO_SLIDES[webIntroIdx] || WEB_INTRO_SLIDES[0];
+  const bg = $('intro-bg-img');
+  if (bg) bg.src = s.bg;
+  const step = $('intro-step-label');
+  if (step) step.textContent = `${webIntroIdx + 1} / ${WEB_INTRO_SLIDES.length}`;
+  const body = $('intro-slide-body');
+  if (body) {
+    body.style.animation = 'none';
+    void body.offsetWidth;
+    body.style.animation = '';
+    const mediaHtml = s.isHeroLogo
+      ? '<div class="intro-logo-wrap"><img src="img/logo_official.png" alt="Logo Cine-Supporteurs" /></div>'
+      : `<div class="intro-preview-img"><img src="${s.img}" alt="${escapeHtml(s.title)}" /></div>`;
+    const pointsHtml = (s.points || []).map((p) => `<div class="intro-chip">${escapeHtml(p)}</div>`).join('');
+    body.innerHTML = `${mediaHtml}<span class="intro-tag">${escapeHtml(s.tag)}</span><h1>${escapeHtml(s.title)}</h1><p>${escapeHtml(s.desc)}</p><div class="intro-points">${pointsHtml}</div>`;
+  }
+  const dots = $('intro-dots');
+  if (dots) {
+    dots.innerHTML = '';
+    WEB_INTRO_SLIDES.forEach((_, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'intro-dot' + (i === webIntroIdx ? ' active' : '');
+      b.setAttribute('aria-label', `Diapositive ${i + 1}`);
+      b.onclick = () => { webIntroIdx = i; renderWebIntro(); };
+      dots.appendChild(b);
+    });
+  }
+  const prevBtn = $('intro-prev-btn');
+  if (prevBtn) {
+    prevBtn.style.visibility = webIntroIdx === 0 ? 'hidden' : 'visible';
+    prevBtn.disabled = webIntroIdx === 0;
+  }
+  const nextBtn = $('intro-next-btn');
+  if (nextBtn) {
+    nextBtn.textContent = webIntroIdx >= WEB_INTRO_SLIDES.length - 1 ? '🚀 Ouvrir l’application' : 'Suivant →';
+  }
+}
+
+function openWebIntro(force) {
+  if (!force && localStorage.getItem('cs_skip_intro') === '1') return;
+  const ov = $('app-intro');
+  if (!ov) return;
+  webIntroIdx = 0;
+  const chk = $('intro-dont-show');
+  if (chk) chk.checked = false;
+  ov.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+  renderWebIntro();
+}
+
+function closeWebIntro() {
+  const ov = $('app-intro');
+  if (!ov) return;
+  const chk = $('intro-dont-show');
+  if (chk && chk.checked) localStorage.setItem('cs_skip_intro', '1');
+  else localStorage.removeItem('cs_skip_intro');
+  ov.classList.add('hidden');
+  document.body.style.overflow = '';
+}
+
+function nextWebIntro() {
+  if (webIntroIdx < WEB_INTRO_SLIDES.length - 1) {
+    webIntroIdx += 1;
+    renderWebIntro();
+  } else {
+    closeWebIntro();
+  }
+}
+
+function prevWebIntro() {
+  if (webIntroIdx > 0) {
+    webIntroIdx -= 1;
+    renderWebIntro();
+  }
+}
+
+if ($('btn-open-intro')) $('btn-open-intro').addEventListener('click', () => openWebIntro(true));
+if ($('btn-close-intro')) $('btn-close-intro').addEventListener('click', closeWebIntro);
+if ($('intro-prev-btn')) $('intro-prev-btn').addEventListener('click', prevWebIntro);
+if ($('intro-next-btn')) $('intro-next-btn').addEventListener('click', nextWebIntro);
+if ($('app-intro')) {
+  $('app-intro').addEventListener('touchstart', (e) => {
+    if (e.changedTouches && e.changedTouches[0]) webIntroTouchX = e.changedTouches[0].clientX;
+  }, { passive: true });
+  $('app-intro').addEventListener('touchend', (e) => {
+    if (webIntroTouchX === null || !e.changedTouches || !e.changedTouches[0]) return;
+    const dx = e.changedTouches[0].clientX - webIntroTouchX;
+    webIntroTouchX = null;
+    if (dx < -45) nextWebIntro();
+    else if (dx > 45) prevWebIntro();
+  }, { passive: true });
+}
+document.addEventListener('keydown', (e) => {
+  const ov = $('app-intro');
+  if (!ov || ov.classList.contains('hidden')) return;
+  if (e.key === 'ArrowRight') nextWebIntro();
+  else if (e.key === 'ArrowLeft') prevWebIntro();
+  else if (e.key === 'Escape') closeWebIntro();
+});
+
 // Init
 ensureUser().then(loadBootstrap);
+openWebIntro(false);
 setInterval(() => {
   if (!state.activeRoom) loadBootstrap().catch(() => {});
 }, 8000);
