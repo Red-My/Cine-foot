@@ -12,21 +12,26 @@
   <div id="app-intro" class="intro-overlay hidden" role="dialog" aria-label="Présentation Cine-Supporteurs">
     <img id="intro-bg-img" class="intro-bg" src="img/ucl.jpg" alt="" />
     <div class="intro-scrim"></div>
+    <div class="intro-particles" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
     <div class="intro-shell">
+      <div id="intro-progress-track" class="intro-progress-track"></div>
       <div class="intro-top">
         <div class="intro-brand-pill">
           <img src="img/logo_official.png" alt="Cine-Supporteurs" />
           <span>Cine-Supporteurs</span>
           <span id="intro-step-label" class="intro-step-badge">1 / 4</span>
         </div>
-        <button type="button" id="btn-close-intro" class="btn btn-outline btn-sm">Passer ✕</button>
+        <div class="intro-top-actions">
+          <button type="button" id="btn-pause-intro" class="btn btn-outline btn-sm" aria-label="Pause ou lecture automatique">⏸️</button>
+          <button type="button" id="btn-close-intro" class="btn btn-outline btn-sm">Passer ✕</button>
+        </div>
       </div>
       <div id="intro-slide-body" class="intro-body"></div>
       <div class="intro-footer">
         <div id="intro-dots" class="intro-dots"></div>
         <div class="intro-actions">
           <button type="button" id="intro-prev-btn" class="btn btn-outline">← Retour</button>
-          <button type="button" id="intro-next-btn" class="btn btn-primary">Suivant →</button>
+          <button type="button" id="intro-next-btn" class="btn btn-primary intro-btn-shine">Suivant →</button>
         </div>
         <label class="intro-skip-row">
           <input id="intro-dont-show" type="checkbox" />
@@ -142,6 +147,8 @@
             <button id="btn-play-pause" class="btn btn-primary btn-sm">Pause</button>
             <input id="player-seek" type="range" min="0" max="180" value="0" />
             <span id="player-time" class="timecode">00:00 / 03:00</span>
+            <button id="btn-web-fit" type="button" class="btn btn-outline btn-sm">🔍 Rempli</button>
+            <button id="btn-web-fs" type="button" class="btn btn-outline btn-sm">⛶ Plein écran</button>
           </div>
         </div>
 

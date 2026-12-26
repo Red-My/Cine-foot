@@ -251,9 +251,10 @@ function stopScreenShare(notify = true) {
   state.peers.clear();
   const vid = $('screen-video');
   vid.srcObject = null;
+  vid.style.aspectRatio = '';
   vid.classList.add('hidden');
   $('stage-canvas').classList.remove('hidden');
-  $('btn-share-screen').textContent = 'Partager l’écran';
+  $('btn-share-screen').textContent = '📺 Partager l’écran';
   $('live-pill').textContent = 'EN DIRECT • SYNC';
   if (notify && state.ws && state.activeRoom && state.user) {
     state.ws.send(JSON.stringify({
@@ -303,6 +304,10 @@ async function createOfferForPeer(targetUserId) {
 async function startScreenShare() {
   if (state.screenStream) {
     stopScreenShare(true);
+    return;
+  }
+  if (!isWebRoomCreator()) {
+    showToast('Seul le créateur de la room peut partager son écran.');
     return;
   }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
@@ -464,6 +469,9 @@ function connectRoomSocket(roomId) {
       loader.onload = () => {
         const img = $('mobile-screen-img');
         img.src = url;
+        img.style.aspectRatio = (loader.naturalWidth > loader.naturalHeight)
+          ? (loader.naturalWidth + ' / ' + loader.naturalHeight)
+          : '';
         img.classList.remove('hidden');
         $('stage-canvas').classList.add('hidden');
         $('screen-video').classList.add('hidden');
@@ -504,6 +512,7 @@ function connectRoomSocket(roomId) {
       if (!msg.active) {
         img.classList.add('hidden');
         img.removeAttribute('src');
+        img.style.aspectRatio = '';
         if (!state.screenStream) {
           $('stage-canvas').classList.remove('hidden');
           $('live-pill').textContent = 'EN DIRECT • SYNC';
@@ -583,6 +592,11 @@ function isWebAdmin() {
   return room.adminId === state.user.id || (Array.isArray(room.adminIds) && room.adminIds.includes(state.user.id));
 }
 
+function isWebRoomCreator() {
+  const room = state.activeRoom;
+  return Boolean(room && state.user && room.adminId === state.user.id);
+}
+
 function canWebUserSpeak() {
   const room = state.activeRoom;
   if (!room || !state.user) return false;
@@ -647,7 +661,9 @@ function renderActiveRoom() {
   const room = state.activeRoom;
   if (!room) return;
   const isAdmin = isWebAdmin();
+  const isCreator = isWebRoomCreator();
   updateWebMicButton();
+  if ($('btn-share-screen')) $('btn-share-screen').classList.toggle('hidden', !isCreator);
   $('room-title').textContent = room.name;
   $('room-visibility-badge').textContent = room.visibility === 'private' ? 'Privée (Invitation)' : 'Publique';
   const ageEl = $('room-age-badge');
@@ -1329,6 +1345,42 @@ if (btnWebSound) {
   });
 }
 
+let webStageFitMode = 'cover';
+function applyWebStageFitMode() {
+  const els = [$('screen-video'), $('mobile-screen-img')];
+  for (const el of els) {
+    if (!el) continue;
+    el.classList.toggle('fit-contain', webStageFitMode === 'contain');
+    el.classList.toggle('fit-fill', webStageFitMode === 'fill');
+  }
+  const btn = $('btn-web-fit');
+  if (btn) {
+    btn.textContent = webStageFitMode === 'cover' ? '🔍 Rempli' : webStageFitMode === 'fill' ? '🔍 Étiré' : '🔍 Adapté';
+  }
+}
+const btnWebFit = $('btn-web-fit');
+if (btnWebFit) {
+  btnWebFit.addEventListener('click', () => {
+    webStageFitMode = webStageFitMode === 'cover' ? 'fill' : webStageFitMode === 'fill' ? 'contain' : 'cover';
+    applyWebStageFitMode();
+  });
+}
+const btnWebFs = $('btn-web-fs');
+if (btnWebFs) {
+  btnWebFs.addEventListener('click', () => {
+    const frame = document.querySelector('.player-frame');
+    if (!frame) return;
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    } else if (frame.requestFullscreen) {
+      frame.requestFullscreen().catch(() => {});
+    } else if (frame.webkitRequestFullscreen) {
+      frame.webkitRequestFullscreen();
+    }
+  });
+}
+
 $('btn-speak').addEventListener('click', async () => {
   if (!state.activeRoom) return;
   if (state.speaking) {
@@ -1457,8 +1509,62 @@ const WEB_INTRO_SLIDES = [
   }
 ];
 
+const WEB_INTRO_SLIDE_MS = 4500;
 let webIntroIdx = 0;
 let webIntroTouchX = null;
+let webIntroAutoPlay = true;
+let webIntroTimer = null;
+
+function stopWebIntroTimer() {
+  if (webIntroTimer) {
+    clearTimeout(webIntroTimer);
+    webIntroTimer = null;
+  }
+}
+
+function updateWebIntroProgress() {
+  const track = $('intro-progress-track');
+  if (track) {
+    track.innerHTML = '';
+    WEB_INTRO_SLIDES.forEach((_, i) => {
+      const seg = document.createElement('div');
+      seg.className = 'intro-progress-seg';
+      const fill = document.createElement('div');
+      fill.className = 'intro-progress-fill';
+      if (i < webIntroIdx) {
+        fill.classList.add('done');
+      } else if (i === webIntroIdx) {
+        fill.classList.add(webIntroAutoPlay ? 'running' : 'paused');
+      }
+      seg.appendChild(fill);
+      track.appendChild(seg);
+    });
+  }
+  const pBtn = $('btn-pause-intro');
+  if (pBtn) {
+    pBtn.textContent = webIntroAutoPlay ? '⏸️' : '▶️';
+    pBtn.setAttribute('aria-label', webIntroAutoPlay ? 'Mettre en pause' : 'Reprendre la lecture');
+  }
+}
+
+function startWebIntroTimer() {
+  stopWebIntroTimer();
+  const ov = $('app-intro');
+  if (!webIntroAutoPlay || !ov || ov.classList.contains('hidden')) return;
+  webIntroTimer = setTimeout(() => {
+    const o = $('app-intro');
+    if (!webIntroAutoPlay || !o || o.classList.contains('hidden')) return;
+    webIntroIdx = (webIntroIdx + 1) % WEB_INTRO_SLIDES.length;
+    renderWebIntro();
+  }, WEB_INTRO_SLIDE_MS);
+}
+
+function toggleWebIntroAutoPlay() {
+  webIntroAutoPlay = !webIntroAutoPlay;
+  updateWebIntroProgress();
+  if (webIntroAutoPlay) startWebIntroTimer();
+  else stopWebIntroTimer();
+}
 
 function renderWebIntro() {
   const s = WEB_INTRO_SLIDES[webIntroIdx] || WEB_INTRO_SLIDES[0];
@@ -1472,7 +1578,7 @@ function renderWebIntro() {
     void body.offsetWidth;
     body.style.animation = '';
     const mediaHtml = s.isHeroLogo
-      ? '<div class="intro-logo-wrap"><img src="img/logo_official.png" alt="Logo Cine-Supporteurs" /></div>'
+      ? '<div class="intro-logo-stage"><div class="intro-logo-wrap"><img src="img/logo_official.png" alt="Logo Cine-Supporteurs" /></div></div>'
       : `<div class="intro-preview-img"><img src="${s.img}" alt="${escapeHtml(s.title)}" /></div>`;
     const pointsHtml = (s.points || []).map((p) => `<div class="intro-chip">${escapeHtml(p)}</div>`).join('');
     body.innerHTML = `${mediaHtml}<span class="intro-tag">${escapeHtml(s.tag)}</span><h1>${escapeHtml(s.title)}</h1><p>${escapeHtml(s.desc)}</p><div class="intro-points">${pointsHtml}</div>`;
@@ -1498,6 +1604,8 @@ function renderWebIntro() {
   if (nextBtn) {
     nextBtn.textContent = webIntroIdx >= WEB_INTRO_SLIDES.length - 1 ? '🚀 Ouvrir l’application' : 'Suivant →';
   }
+  updateWebIntroProgress();
+  startWebIntroTimer();
 }
 
 function openWebIntro(force) {
@@ -1505,6 +1613,7 @@ function openWebIntro(force) {
   const ov = $('app-intro');
   if (!ov) return;
   webIntroIdx = 0;
+  webIntroAutoPlay = true;
   const chk = $('intro-dont-show');
   if (chk) chk.checked = false;
   ov.classList.remove('hidden');
@@ -1513,6 +1622,7 @@ function openWebIntro(force) {
 }
 
 function closeWebIntro() {
+  stopWebIntroTimer();
   const ov = $('app-intro');
   if (!ov) return;
   const chk = $('intro-dont-show');
@@ -1539,6 +1649,7 @@ function prevWebIntro() {
 }
 
 if ($('btn-open-intro')) $('btn-open-intro').addEventListener('click', () => openWebIntro(true));
+if ($('btn-pause-intro')) $('btn-pause-intro').addEventListener('click', toggleWebIntroAutoPlay);
 if ($('btn-close-intro')) $('btn-close-intro').addEventListener('click', closeWebIntro);
 if ($('intro-prev-btn')) $('intro-prev-btn').addEventListener('click', prevWebIntro);
 if ($('intro-next-btn')) $('intro-next-btn').addEventListener('click', nextWebIntro);

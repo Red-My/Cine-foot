@@ -932,6 +932,9 @@ app.post('/api/rooms/:roomId/screen-frame', express.json({ limit: '4mb' }), (req
   if (!room) return res.status(404).json({ error: 'Room introuvable.' });
   const participant = room.participants.find((p) => p.id === userId);
   if (!participant) return res.status(403).json({ error: 'Participant non autorisé.' });
+  if (room.adminId !== userId) {
+    return res.status(403).json({ error: 'Seul le créateur de la room peut partager son écran.' });
+  }
   if (active === false) {
     room.screenSharerId = null;
     room.screenSharerName = null;
@@ -959,6 +962,7 @@ app.post('/api/rooms/:roomId/screen-bin', express.raw({ type: 'application/octet
   if (!room) return res.status(404).end();
   const participant = room.participants.find((p) => p.id === userId);
   if (!participant) return res.status(403).end();
+  if (room.adminId !== userId) return res.status(403).end();
   if (!Buffer.isBuffer(req.body) || req.body.length < 100) return res.status(400).end();
 
   room.screenSharerId = participant.id;
@@ -978,6 +982,9 @@ app.post('/api/rooms/:roomId/screen-audio', express.json({ limit: '2mb' }), (req
   const { userId, pcmBase64, sampleRate } = req.body || {};
   const room = state.rooms.find((r) => r.id === req.params.roomId);
   if (!room) return res.status(404).json({ error: 'Room introuvable.' });
+  if (room.adminId !== userId) {
+    return res.status(403).json({ error: 'Seul le créateur de la room peut partager le son.' });
+  }
   const clients = roomSockets.get(room.id);
   if (clients && typeof pcmBase64 === 'string' && pcmBase64.length > 0) {
     const payload = JSON.stringify({
@@ -1017,6 +1024,10 @@ wss.on('connection', (ws) => {
       const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
       if (buf.length < 2) return;
       const kind = buf[0]; // 1 = JPEG video, 2 = screen audio, 3 = live mic voice, 4 = square cam
+      if (kind === 1 || kind === 2) {
+        const room = state.rooms.find((r) => r.id === joinedRoomId);
+        if (!room || room.adminId !== ws.userId) return; // Creator-only screen share!
+      }
       if (kind === 3) {
         const room = state.rooms.find((r) => r.id === joinedRoomId);
         if (!room || !canUserSpeak(room, ws.userId)) return; // Enforce mic permission!
@@ -1106,7 +1117,7 @@ wss.on('connection', (ws) => {
 
     if (msg.type === 'screen_share_state') {
       const participant = room.participants.find((p) => p.id === msg.userId);
-      if (!participant) return;
+      if (!participant || room.adminId !== msg.userId) return;
       room.screenSharerId = msg.active ? participant.id : null;
       room.screenSharerName = msg.active ? participant.name : null;
       broadcastToRoom(room.id, {
