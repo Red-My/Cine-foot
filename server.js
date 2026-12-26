@@ -572,6 +572,19 @@ app.post('/api/rooms/:roomId/admin-action', (req, res) => {
       text: room.chatLocked ? '🔒 Le chat a été mis en pause par l’administrateur.' : '💬 Le chat est de nouveau ouvert à tous !',
       ts: Date.now()
     });
+  } else if (action === 'make_admin' && targetUserId) {
+    ensureRoomAdminMeta(room);
+    const p = room.participants.find((x) => x.id === targetUserId);
+    if (!p) return res.status(404).json({ error: 'Participant introuvable.' });
+    if (!room.adminIds.includes(targetUserId)) room.adminIds.push(targetUserId);
+    p.role = 'admin';
+    room.messages.push({
+      id: 'm-' + Date.now(),
+      userId: 'system',
+      userName: 'Administration',
+      text: `⭐ ${p.name} a reçu les droits d’Administrateur !`,
+      ts: Date.now()
+    });
   } else {
     return res.status(400).json({ error: 'Action admin inconnue.' });
   }
