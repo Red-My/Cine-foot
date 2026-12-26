@@ -96,14 +96,8 @@ async function loadBootstrap() {
 }
 
 function populateCreateSelect() {
-  const sel = $('create-content');
-  sel.innerHTML = '';
-  for (const item of state.catalog) {
-    const opt = document.createElement('option');
-    opt.value = item.id;
-    opt.textContent = `[${item.platform}] ${item.title}`;
-    sel.appendChild(opt);
-  }
+  const inp = $('create-content');
+  if (inp) inp.value = '';
 }
 
 function renderCatalog() {
@@ -116,7 +110,7 @@ function renderCatalog() {
     card.innerHTML = `
       <div>
         <div class="card-meta">
-          <span class="badge badge-platform">${item.platform}</span>
+          <span class="badge badge-platform">${item.type === 'match' ? '⚽ Match' : '🎬 Film'}</span>
           <span>${item.category}</span>
         </div>
         <h3>${item.title}</h3>
@@ -125,7 +119,7 @@ function renderCatalog() {
       <button class="btn btn-primary btn-sm" data-create-for="${item.id}">Créer une room pour ce ${item.type === 'match' ? 'match' : 'film'}</button>
     `;
     card.querySelector('button').addEventListener('click', () => {
-      $('create-content').value = item.id;
+      $('create-content').value = item.title;
       $('create-name').value = `Salon ${item.title.split('—')[0].trim()}`;
       $('create-error').classList.add('hidden');
       $('modal-create-room').showModal();
@@ -167,7 +161,7 @@ function renderPublicRooms() {
     if (state.livesFilter === '-18' && rule !== '-18') return false;
     if (q) {
       const ageKw = rule === '18+' ? '+18 18+ majeur adulte' : rule === '-18' ? '-18 mineur jeune' : 'tous ages';
-      const hay = normText(`${r.name} ${r.adminName} ${r.adminPlatform} ${ageKw} ${r.content ? r.content.title : ''}`);
+      const hay = normText(`${r.name} ${r.contentTitle || ''} ${r.adminName} ${r.adminPlatform || ''} ${ageKw} ${r.content ? r.content.title : ''}`);
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -180,6 +174,9 @@ function renderPublicRooms() {
   }
   for (const room of list) {
     const isPriv = room.visibility === 'private';
+    const topicBadge = room.adminPlatform
+      ? `<span class="badge badge-platform">${escapeHtml(room.adminPlatform)}</span>`
+      : (room.contentTitle ? `<span class="badge badge-platform">${escapeHtml(room.contentTitle)}</span>` : '');
     const card = document.createElement('article');
     card.className = 'card';
     card.innerHTML = `
@@ -187,7 +184,7 @@ function renderPublicRooms() {
         <div class="card-meta">
           <span class="badge">${isPriv ? '🔒 Privé (Code requis)' : '🌐 Public (Libre)'}</span>
           ${formatWebAgeBadge(room.ageRestriction)}
-          <span class="badge badge-platform">${room.adminPlatform}</span>
+          ${topicBadge}
           ${room.screenSharing ? '<span class="badge">📺 Écran en direct</span>' : ''}
         </div>
         <h3>${escapeHtml(room.name)}</h3>
@@ -663,7 +660,12 @@ function renderActiveRoom() {
         ? 'background:rgba(56,189,248,0.2);color:#7dd3fc;border:1px solid rgba(56,189,248,0.45);'
         : '';
   }
-  $('room-platform-badge').textContent = room.adminPlatform;
+  const platEl = $('room-platform-badge');
+  if (platEl) {
+    const platText = room.adminPlatform || room.contentTitle || '';
+    platEl.textContent = platText;
+    platEl.classList.toggle('hidden', !platText);
+  }
   $('room-mode-badge').textContent = `Mode : ${room.mode}`;
   $('room-code-display').textContent = room.inviteCode || '—';
   $('btn-end-room').classList.toggle('hidden', !isAdmin);
@@ -740,7 +742,7 @@ function renderActiveRoom() {
       vid.autoplay = true;
       vid.playsInline = true;
       vid.muted = true;
-      vid.style.cssText = 'width:116px;height:116px;object-fit:cover;object-position:center 22%;border-radius:12px;margin:0 auto 6px;display:block;background:#000;transform:scaleX(-1);';
+      vid.style.cssText = 'width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px;margin:0 auto 6px;display:block;background:#000;transform:scaleX(-1);';
       vid.srcObject = state.cameraStream;
       tile.appendChild(vid);
     } else if (remoteCamUrl) {
@@ -748,14 +750,14 @@ function renderActiveRoom() {
       img.id = 'web-rcam-' + p.id;
       img.src = remoteCamUrl;
       img.alt = p.name;
-      img.style.cssText = 'width:116px;height:116px;object-fit:cover;border-radius:12px;margin:0 auto 6px;display:block;background:#000;';
+      img.style.cssText = 'width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px;margin:0 auto 6px;display:block;background:#000;';
       tile.appendChild(img);
     } else if (!isMe) {
       const img = document.createElement('img');
       img.id = 'web-rcam-' + p.id;
       img.className = 'hidden';
       img.alt = p.name;
-      img.style.cssText = 'width:116px;height:116px;object-fit:cover;border-radius:12px;margin:0 auto 6px;display:block;background:#000;';
+      img.style.cssText = 'width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px;margin:0 auto 6px;display:block;background:#000;';
       tile.appendChild(img);
     }
     const header = document.createElement('div');
@@ -879,7 +881,7 @@ function startStageLoop() {
       ctx.fillText(state.activeRoom.content.title, canvas.width / 2, canvas.height / 2 - 10);
       ctx.fillStyle = '#e59a24';
       ctx.font = '16px sans-serif';
-      ctx.fillText(`Lecture synchronisée • ${state.activeRoom.adminPlatform}`, canvas.width / 2, canvas.height / 2 + 26);
+      ctx.fillText(`Lecture synchronisée • ${state.activeRoom.adminPlatform || 'En direct'}`, canvas.width / 2, canvas.height / 2 + 26);
     }
 
     state.animFrame = requestAnimationFrame(draw);
@@ -1000,8 +1002,8 @@ function startWebCamRelay(stream) {
   vid.play().catch(() => {});
   webCamRelayVid = vid;
   const canvas = document.createElement('canvas');
-  canvas.width = 160;
-  canvas.height = 160;
+  canvas.width = 320;
+  canvas.height = 180;
   const ctx2d = canvas.getContext('2d');
   const enc = new TextEncoder();
   webCamRelayTimer = setInterval(() => {
@@ -1010,13 +1012,18 @@ function startWebCamRelay(stream) {
     const vw = vid.videoWidth;
     const vh = vid.videoHeight;
     if (!vw || !vh) return;
-    const side = Math.min(vw, vh);
-    const sx = Math.floor((vw - side) / 2);
-    const sy = Math.floor((vh - side) * 0.25);
+    const maxDim = 320;
+    const scale = Math.min(1, maxDim / Math.max(vw, vh));
+    const cw = Math.max(64, Math.round(vw * scale / 2) * 2);
+    const ch = Math.max(64, Math.round(vh * scale / 2) * 2);
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
     ctx2d.save();
-    ctx2d.translate(160, 0);
+    ctx2d.translate(cw, 0);
     ctx2d.scale(-1, 1);
-    ctx2d.drawImage(vid, sx, sy, side, side, 0, 0, 160, 160);
+    ctx2d.drawImage(vid, 0, 0, vw, vh, 0, 0, cw, ch);
     ctx2d.restore();
     canvas.toBlob((blob) => {
       if (!blob || !state.cameraStream || !state.ws || state.ws.readyState !== 1) return;
@@ -1029,7 +1036,7 @@ function startWebCamRelay(stream) {
         out.set(new Uint8Array(ab), 2 + idBytes.length);
         try { state.ws.send(out.buffer); } catch {}
       }).catch(() => {});
-    }, 'image/jpeg', 0.55);
+    }, 'image/jpeg', 0.58);
   }, 350);
 }
 
@@ -1050,9 +1057,13 @@ async function startLocalCamera() {
     return false;
   }
   try {
+    const isLand = window.innerWidth >= window.innerHeight;
     if (!state.cameraStream) {
       state.cameraStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 360 }, height: { ideal: 360 }, aspectRatio: { ideal: 1 } },
+        video: {
+          width: { ideal: isLand ? 640 : 480 },
+          height: { ideal: isLand ? 360 : 640 }
+        },
         audio: false
       });
     }
@@ -1067,6 +1078,14 @@ async function startLocalCamera() {
   }
 }
 
+window.addEventListener('orientationchange', () => {
+  if (!state.cameraStream || !state.activeRoom) return;
+  setTimeout(async () => {
+    stopLocalCamera();
+    await startLocalCamera();
+  }, 300);
+});
+
 async function toggleCamera() {
   if (state.cameraStream) {
     stopLocalCamera();
@@ -1074,7 +1093,7 @@ async function toggleCamera() {
     showToast('Caméra désactivée.');
   } else {
     const ok = await startLocalCamera();
-    if (ok) showToast('📷 Caméra carrée activée en direct dans la room !');
+    if (ok) showToast('📷 Caméra plein format activée en direct dans la room !');
   }
 }
 
@@ -1169,19 +1188,24 @@ $('form-account').addEventListener('submit', async (e) => {
 });
 
 $('btn-create-room').addEventListener('click', () => {
+  $('create-name').value = '';
+  $('create-content').value = '';
   $('create-error').classList.add('hidden');
   $('modal-create-room').showModal();
 });
 $('form-create-room').addEventListener('submit', async (e) => {
   e.preventDefault();
   await ensureUser();
+  const customTitle = $('create-content').value.trim();
+  const roomName = $('create-name').value.trim() || customTitle || 'Live';
   const ageRestriction = $('create-age') ? $('create-age').value : 'all';
   const res = await fetch('/api/rooms', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      name: $('create-name').value,
-      contentId: $('create-content').value,
+      name: roomName,
+      contentId: 'custom',
+      contentTitle: customTitle || roomName,
       visibility: $('create-visibility').value,
       ageRestriction,
       mode: $('create-mode').value,
@@ -1195,6 +1219,8 @@ $('form-create-room').addEventListener('submit', async (e) => {
     $('create-error').classList.remove('hidden');
     return;
   }
+  $('create-name').value = '';
+  $('create-content').value = '';
   $('modal-create-room').close();
   enterRoom(data.room);
   showToast(`Live créé ! Code d’invitation : ${data.room.inviteCode}`);

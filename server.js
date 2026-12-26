@@ -360,9 +360,25 @@ function checkRoomAgeAccess(room, user, providedAge) {
   return { ok: true, age };
 }
 
+function buildRoomContent(room) {
+  if (room.contentTitle) {
+    const looksLikeMatch = room.contentType === 'match' || /\b(vs|match|foot|derby|ligue|coupe|final|stade|goal|botola|wydad|raja|real|barca|psg)\b/i.test(room.contentTitle) || room.mode === 'supporters';
+    return {
+      id: room.contentId || 'custom',
+      type: looksLikeMatch ? 'match' : 'film',
+      title: room.contentTitle,
+      platform: '',
+      durationSec: (room.playback && room.playback.duration) || 7200,
+      category: looksLikeMatch ? 'Match Live' : 'Film / Live',
+      summary: room.contentTitle
+    };
+  }
+  return CATALOG.find((c) => c.id === room.contentId) || CATALOG[0];
+}
+
 function serializeRoom(room, includePrivateDetails = false, requesterId = null) {
   ensureRoomAdminMeta(room);
-  const content = CATALOG.find((c) => c.id === room.contentId) || CATALOG[0];
+  const content = buildRoomContent(room);
   const ads = TARGETED_ADS[content.type] || TARGETED_ADS.film;
   const currentTime = Math.floor(getEffectiveTime(room));
   const requesterIsAdmin = requesterId ? isRoomAdmin(room, requesterId) : false;
@@ -375,6 +391,7 @@ function serializeRoom(room, includePrivateDetails = false, requesterId = null) 
     id: room.id,
     name: room.name,
     contentId: room.contentId,
+    contentTitle: room.contentTitle || content.title,
     content,
     visibility: room.visibility,
     ageRestriction,
@@ -388,7 +405,7 @@ function serializeRoom(room, includePrivateDetails = false, requesterId = null) 
     adminIds: room.adminIds,
     activeAdmins,
     adminName: room.adminName,
-    adminPlatform: room.adminPlatform,
+    adminPlatform: room.adminPlatform || '',
     chatLocked: Boolean(room.chatLocked),
     mode: room.mode,
     createdAt: room.createdAt,
@@ -434,7 +451,7 @@ app.get('/api/lives', (req, res) => {
   if (q) {
     rooms = rooms.filter((r) => {
       const ageLabel = r.ageRestriction === '18+' ? '+18 18+ majeur adulte' : r.ageRestriction === '-18' ? '-18 mineur jeune enfant' : 'tous ages';
-      const hay = `${r.name} ${r.adminName} ${r.adminPlatform} ${ageLabel} ${r.content ? r.content.title : ''}`
+      const hay = `${r.name} ${r.contentTitle || ''} ${r.adminName} ${r.adminPlatform || ''} ${ageLabel} ${r.content ? r.content.title : ''}`
         .toLowerCase()
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '');
@@ -476,23 +493,26 @@ app.post('/api/users', (req, res) => {
 });
 
 app.post('/api/rooms', (req, res) => {
-  const { name, contentId, visibility, userId, mode, adminCode, ageRestriction, userAge } = req.body || {};
+  const { name, contentId, contentTitle, contentType, visibility, userId, mode, adminCode, ageRestriction, userAge } = req.body || {};
   const user = state.users.find((u) => u.id === userId);
   if (!user) {
     return res.status(401).json({ error: 'Un compte cine-supporteurs est requis.' });
   }
   const cleanUserAge = normalizeAge(userAge);
   if (cleanUserAge !== null) user.age = cleanUserAge;
-  const content = CATALOG.find((c) => c.id === contentId) || CATALOG[0];
-  if (!user.platforms.includes(content.platform)) {
-    user.platforms.push(content.platform);
-  }
+  const cleanCustomTitle = String(contentTitle || '').trim().slice(0, 90);
+  const catalogMatch = contentId ? CATALOG.find((c) => c.id === contentId) : null;
+  const finalTitle = cleanCustomTitle || (catalogMatch ? catalogMatch.title : '') || String(name || '').trim().slice(0, 70) || `Live de ${user.name}`;
+  const finalName = String(name || '').trim().slice(0, 70) || finalTitle;
   const cleanAdminCode = String(adminCode || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12) || generateAdminCode();
   const cleanAgeRule = normalizeAgeRestriction(ageRestriction);
+  const useCustom = Boolean(cleanCustomTitle) || !catalogMatch;
   const room = {
     id: 'room-' + crypto.randomBytes(4).toString('hex'),
-    name: String(name || `${content.title}`).trim().slice(0, 70),
-    contentId: content.id,
+    name: finalName,
+    contentId: useCustom ? 'custom' : catalogMatch.id,
+    contentTitle: finalTitle,
+    contentType: contentType === 'match' || contentType === 'film' ? contentType : undefined,
     visibility: visibility === 'private' ? 'private' : 'public',
     ageRestriction: cleanAgeRule,
     inviteCode: generateInviteCode(),
@@ -500,11 +520,11 @@ app.post('/api/rooms', (req, res) => {
     adminId: user.id,
     adminIds: [user.id],
     adminName: user.name,
-    adminPlatform: content.platform,
+    adminPlatform: useCustom ? '' : catalogMatch.platform,
     chatLocked: false,
     mode: ['couple', 'friends', 'family', 'supporters'].includes(mode) ? mode : 'friends',
     createdAt: Date.now(),
-    playback: { playing: true, currentTime: 0, duration: content.durationSec, updatedAt: Date.now() },
+    playback: { playing: true, currentTime: 0, duration: catalogMatch ? catalogMatch.durationSec : 7200, updatedAt: Date.now() },
     participants: [
       { id: user.id, name: user.name, role: 'admin', speaking: false, cameraOn: true, micOn: true, micAllowed: true, micRequested: false }
     ],
@@ -514,7 +534,7 @@ app.post('/api/rooms', (req, res) => {
         id: 'm-' + Date.now(),
         userId: 'system',
         userName: 'Système',
-        text: `Room créée par ${user.name} (${content.platform} • ${formatAgeBadge(cleanAgeRule)}). Destruction automatique à la fin du programme.`,
+        text: `Room créée par ${user.name} (${finalTitle} • ${formatAgeBadge(cleanAgeRule)}). Destruction automatique à la fin du programme.`,
         ts: Date.now()
       }
     ]

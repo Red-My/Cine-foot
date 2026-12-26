@@ -299,8 +299,8 @@ body {
 
 .video-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
 }
 .cam-tile {
   background: var(--surface-elevated);
@@ -364,6 +364,7 @@ body {
 .modal-body label { display: flex; flex-direction: column; gap: 5px; font-size: 0.86rem; }
 .modal-body input[type="text"],
 .modal-body input[type="email"],
+.modal-body input[type="number"],
 .modal-body select {
   background: var(--bg);
   color: var(--text);
@@ -403,4 +404,13 @@ body {
   .hero { grid-template-columns: 1fr; }
   .room-layout { grid-template-columns: 1fr; }
   .chat-col { height: 420px; }
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .room-shell { padding: 8px 12px 24px; }
+  .room-header { margin-bottom: 8px; }
+  .room-title { font-size: 1.05rem; }
+  .player-frame { border-radius: 8px; }
+  #stage-canvas, .screen-video { max-height: 76vh; width: 100%; object-fit: contain; }
+  .video-grid { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
 }

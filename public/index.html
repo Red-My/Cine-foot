@@ -42,8 +42,8 @@
         <h2>Matchs &amp; Films disponibles</h2>
         <div class="filter-tabs" role="tablist">
           <button class="tab active" data-filter="all">Tout</button>
-          <button class="tab" data-filter="match">Sport (beIN / Sky)</button>
-          <button class="tab" data-filter="film">Films (Netflix / Prime)</button>
+          <button class="tab" data-filter="match">Sport</button>
+          <button class="tab" data-filter="film">Films</button>
         </div>
       </div>
       <div id="catalog-grid" class="card-grid"></div>
@@ -192,8 +192,8 @@
       <label>Nom du salon
         <input id="create-name" type="text" required maxlength="70" placeholder="Ex : Soirée Ligue des Champions entre amis" />
       </label>
-      <label>Film ou Match
-        <select id="create-content"></select>
+      <label>🎬⚽ Film ou Match
+        <input id="create-content" type="text" maxlength="90" value="" placeholder="Écrivez le film ou le match que vous voulez..." autocomplete="off" />
       </label>
       <div class="two-col">
         <label>Visibilité
